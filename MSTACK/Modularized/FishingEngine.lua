@@ -782,19 +782,19 @@ if not isLobby then
         end
 
         if spotSeatedConn then
-            spotSeatedConn:Disconnect()
+            getgenv().FishmanState.removeConn(spotSeatedConn)
             spotSeatedConn = nil
         end
         if spotAnimConn then
-            spotAnimConn:Disconnect()
+            getgenv().FishmanState.removeConn(spotAnimConn)
             spotAnimConn = nil
         end
         if spotNoclipConn then
-            spotNoclipConn:Disconnect()
+            getgenv().FishmanState.removeConn(spotNoclipConn)
             spotNoclipConn = nil
         end
         if spotDescAddedConn then
-            spotDescAddedConn:Disconnect()
+            getgenv().FishmanState.removeConn(spotDescAddedConn)
             spotDescAddedConn = nil
         end
         
@@ -869,7 +869,7 @@ if not isLobby then
             humanoid.Sit = false
         end)
 
-        spotSeatedConn = humanoid.Seated:Connect(function(isSeated, seat)
+        spotSeatedConn = getgenv().FishmanState.addConn(humanoid.Seated:Connect(function(isSeated, seat)
             if isMovingToSpot and isSeated then
                 task.defer(function()
                     if isMovingToSpot and humanoid then
@@ -881,7 +881,7 @@ if not isLobby then
                     end
                 end)
             end
-        end)
+        end))
 
         -- Disable CanCollide (Noclip) on character body parts to prevent obstacle snagging
         local cachedParts = {}
@@ -891,20 +891,20 @@ if not isLobby then
                 part.CanCollide = false
             end
         end
-        spotDescAddedConn = char.DescendantAdded:Connect(function(part)
+        spotDescAddedConn = getgenv().FishmanState.addConn(char.DescendantAdded:Connect(function(part)
             if part:IsA("BasePart") then
                 table.insert(cachedParts, part)
                 part.CanCollide = false
             end
-        end)
-        spotNoclipConn = RunService.Stepped:Connect(function()
+        end))
+        spotNoclipConn = getgenv().FishmanState.addConn(RunService.Stepped:Connect(function()
             if not isMovingToSpot or not getgenv().FishmanState._running then return end
             for _, part in ipairs(cachedParts) do
                 if part and part.Parent and part.CanCollide then
                     part.CanCollide = false
                 end
             end
-        end)
+        end))
 
         -- Suppress running/walking animations
         local animator = humanoid:FindFirstChildOfClass("Animator")
@@ -915,7 +915,7 @@ if not isLobby then
                     track:Stop(0)
                 end
             end
-            spotAnimConn = animator.AnimationPlayed:Connect(function(track)
+            spotAnimConn = getgenv().FishmanState.addConn(animator.AnimationPlayed:Connect(function(track)
                 if not isMovingToSpot then return end
                 local name = string.lower(track.Name or (track.Animation and track.Animation.Name) or "")
                 if string.find(name, "run") or string.find(name, "walk") or string.find(name, "swim") then
@@ -925,7 +925,7 @@ if not isLobby then
                         end
                     end)
                 end
-            end)
+            end))
         end
 
         spotMoveThread = task.spawn(function()
@@ -1758,87 +1758,64 @@ if not isLobby then
 
     getgenv().FishmanState.Model.RefillMegBait = function()
         if getgenv().FishmanState.Model.State.isRefillingMegBait then return end
-        getgenv().FishmanState.Model.State.isRefillingMegBait = true
-        
         local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-        if not hrp then getgenv().FishmanState.Model.State.isRefillingMegBait = false; return end
+        if not hrp then return end
+
+        getgenv().FishmanState.Model.State.isRefillingMegBait = true
         local originalPos = hrp.Position
-        
-        getgenv().FishmanState.Model.State.isAutoTraveling = false
-        getgenv().FishmanState.Model.DisableFlight()
-        getgenv().FishmanState.Model.UnequipRod()
-        task.wait(1)
-        
-        getgenv().FishmanState.Model.EnableFlight()
-        
         local wasAutoCraft = getgenv().FishmanState.Model.State.autoCraft
-        getgenv().FishmanState.Model.State.autoCraft = true 
-        
-        print("🚀 [MegStackLoc] 0 Common Fish Bait detected! Flying to island (-6760, 27, 9191)...")
-        getgenv().FishmanState.Model.CraftFlyPath({ Vector3.new(-6760, 27, 9191) })
-        
-        print("⏳ [MegStackLoc] Arrived! Waiting 5 seconds for your macro to buy baits...")
-        task.wait(5)
-        
-        print("🚀 [MegStackLoc] Flying back to fishing spot...")
-        local hoverboard = getgenv().FishmanState.Model.FindHoverboard()
-        if hoverboard then
-            local hbCFrame = hoverboard:IsA("Model") and hoverboard:GetPivot() or hoverboard.CFrame
-            local tailPos = (hbCFrame * CFrame.new(0, 3, 4)).Position
-            getgenv().FishmanState.Model.SaveHoverboardPos(tailPos)
-            getgenv().FishmanState.Model.CraftFlyPath({ tailPos })
-        elseif getgenv().FishmanState.Model.LoadHoverboardPos() then
-            getgenv().FishmanState.Model.CraftFlyPath({ getgenv().FishmanState.Model.LoadHoverboardPos() })
-        else
-            getgenv().FishmanState.Model.CraftFlyPath({ originalPos })
+
+        local ok, err = pcall(function()
+            getgenv().FishmanState.Model.State.isAutoTraveling = false
+            getgenv().FishmanState.Model.DisableFlight()
+            getgenv().FishmanState.Model.UnequipRod()
+            task.wait(1)
+            if not getgenv().FishmanState._running or getgenv().FishmanState._isEmergencyPaused or getgenv().FishmanSession ~= mySession then
+                return
+            end
+
+            getgenv().FishmanState.Model.EnableFlight()
+            getgenv().FishmanState.Model.State.autoCraft = true
+
+            print("🚀 [MegStackLoc] 0 Common Fish Bait detected! Flying to island (-6760, 27, 9191)...")
+            getgenv().FishmanState.Model.CraftFlyPath({ Vector3.new(-6760, 27, 9191) })
+            if not getgenv().FishmanState._running or getgenv().FishmanState._isEmergencyPaused or getgenv().FishmanSession ~= mySession then
+                return
+            end
+
+            print("⏳ [MegStackLoc] Arrived! Waiting 5 seconds for your macro to buy baits...")
+            task.wait(5)
+            if not getgenv().FishmanState._running or getgenv().FishmanState._isEmergencyPaused or getgenv().FishmanSession ~= mySession then
+                return
+            end
+
+            print("🚀 [MegStackLoc] Flying back to fishing spot...")
+            local hoverboard = getgenv().FishmanState.Model.FindHoverboard()
+            if hoverboard then
+                local hbCFrame = hoverboard:IsA("Model") and hoverboard:GetPivot() or hoverboard.CFrame
+                local tailPos = (hbCFrame * CFrame.new(0, 3, 4)).Position
+                getgenv().FishmanState.Model.SaveHoverboardPos(tailPos)
+                getgenv().FishmanState.Model.CraftFlyPath({ tailPos })
+            elseif getgenv().FishmanState.Model.LoadHoverboardPos() then
+                getgenv().FishmanState.Model.CraftFlyPath({ getgenv().FishmanState.Model.LoadHoverboardPos() })
+            else
+                getgenv().FishmanState.Model.CraftFlyPath({ originalPos })
+            end
+        end)
+
+        if not ok then
+            warn("[MegStackLoc] Error during RefillMegBait: " .. tostring(err))
         end
-        
+
         getgenv().FishmanState.Model.State.autoCraft = wasAutoCraft
-        getgenv().FishmanState.Model.DisableFlight()
-        getgenv().FishmanState.Model.EquipRod()
-        
-        print("✅ [MegStackLoc] Returned to fishing spot. Resuming operations.")
+        pcall(getgenv().FishmanState.Model.DisableFlight)
         getgenv().FishmanState.Model.State.isRefillingMegBait = false
-    end
 
-    getgenv().FishmanState.UpdateSessionStats = function(inventoryData)
-        if type(inventoryData) ~= "table" then return end
-        local stats = getgenv().FishmanState.SessionStats
-        if not stats then return end
-
-        local legList = getgenv().FishmanState.LEGENDARY_FISHES or LEGENDARY_FISHES
-        if not stats.lastInventoryCounts then
-            stats.lastInventoryCounts = {}
-            for _, legFish in ipairs(legList) do
-                stats.lastInventoryCounts[legFish] = tonumber(inventoryData[legFish]) or 0
-                stats.legendaryByType[legFish] = stats.legendaryByType[legFish] or 0
+        if getgenv().FishmanState._running and not getgenv().FishmanState._isEmergencyPaused then
+            pcall(getgenv().FishmanState.Model.EquipRod)
+            if ok then
+                print("✅ [MegStackLoc] Returned to fishing spot. Resuming operations.")
             end
-            return
-        end
-
-        for _, legFish in ipairs(legList) do
-            local cur = tonumber(inventoryData[legFish]) or 0
-            local prev = stats.lastInventoryCounts[legFish] or 0
-            if cur > prev then
-                local gained = cur - prev
-                stats.totalLegendaryCaught = stats.totalLegendaryCaught + gained
-                stats.legendaryByType[legFish] = (stats.legendaryByType[legFish] or 0) + gained
-            end
-            stats.lastInventoryCounts[legFish] = cur
-        end
-    end
-
-    getgenv().FishmanState.ResetSessionStats = function()
-        local stats = getgenv().FishmanState.SessionStats
-        if not stats then return end
-        stats.startTime = os.time()
-        stats.totalCasts = 0
-        stats.totalLegendaryCaught = 0
-        table.clear(stats.legendaryByType)
-        stats.lastInventoryCounts = nil
-        local inv = getgenv().FishmanState.Model and getgenv().FishmanState.Model.GetInventoryData and getgenv().FishmanState.Model.GetInventoryData()
-        if inv then
-            getgenv().FishmanState.UpdateSessionStats(inv)
         end
     end
 
@@ -1851,20 +1828,20 @@ if not isLobby then
         end
         
         if getgenv().FishmanState.Model.State.isMegStackLoc and not getgenv().FishmanState.Model.State.isRefillingMegBait then
-            if (inventoryData["Common Fish Bait"] or 0) <= 0 then
+            if (tonumber(inventoryData["Common Fish Bait"]) or 0) <= 0 then
                 task.spawn(getgenv().FishmanState.Model.RefillMegBait)
             end
         end
 
         if getgenv().FishmanState.Model.State.autoBuy and not getgenv().FishmanState.Model.State.isBuying then
-            if (inventoryData[BAIT_NAME] or 0) < MIN_BAIT then getgenv().FishmanState.Model.BuyNearestBait() end
+            if (tonumber(inventoryData[BAIT_NAME]) or 0) < MIN_BAIT then getgenv().FishmanState.Model.BuyNearestBait() end
         end
 
-        if getgenv().FishmanState.Model.State.autoSell then
-            local currentPeli = peliObject and peliObject.Value or 0
+        if getgenv().FishmanState.Model.State.autoSell and sellEvent then
+            local currentPeli = (peliObject and tonumber(peliObject.Value)) or 0
             if currentPeli < MAX_PELI then
                 for _, fishName in ipairs(fishToSell) do
-                    if (inventoryData[fishName] or 0) >= 1 then
+                    if (tonumber(inventoryData[fishName]) or 0) >= 1 then
                         pcall(function() sellEvent:InvokeServer({ Fish = fishName, All = true, Method = "SellFish" }) end)
                     end
                 end
@@ -1999,8 +1976,26 @@ local function DoFishingCycle()
     end
 
     if not EquipRod() then
-        warn("No Fishing Rod equipped! Stopping auto-fish.")
-        return false 
+        local char = LocalPlayer.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if not char or not hum or hum.Health <= 0 then
+            -- Respawning: wait patiently without disabling auto-fish
+            task.wait(1)
+            return true
+        end
+        -- Give Backpack replication one brief retry before stopping auto-fish
+        task.wait(1.5)
+        if not EquipRod() then
+            warn("[Fishman] No Fishing Rod found in Character or Backpack! Stopping auto-fish.")
+            if getgenv().FishmanState.Fluent and getgenv().FishmanState.Fluent.Notify then
+                getgenv().FishmanState.Fluent:Notify({
+                    Title = "Missing Fishing Rod",
+                    Content = "No Fishing Rod found in inventory! Auto-Fish stopped.",
+                    Duration = 5
+                })
+            end
+            return false
+        end
     end
     local castDistance = 10
     local forwardVec = rootPart and rootPart.CFrame.LookVector or Vector3.new(0, 0, -1)
@@ -2331,20 +2326,41 @@ getgenv().FishmanLastCycleTime = os.clock()
 local isRecovering = false
 local recoverStartTime = nil
 
+getgenv().FishmanState.Model.AbortActiveFishingCycle = function()
+    if activeCycleThread and coroutine.status(activeCycleThread) ~= "dead" then
+        pcall(task.cancel, activeCycleThread)
+    end
+    activeCycleThread = nil
+    activeCycleStart = nil
+    local staleSessionKey = getgenv().FishmanState._activeSessionKey
+    local staleActionKey = getgenv().FishmanState._activeActionKey
+    clearSessionKeys()
+    task.spawn(function()
+        pcall(function()
+            local effectsFolder = workspace:FindFirstChild("Effects")
+            local activeHook = effectsFolder and effectsFolder:FindFirstChild(LocalPlayer.Name .. "'s hook")
+            if activeHook or staleSessionKey then
+                closeFishingSession(getActionRemote(), activeHook, staleSessionKey, staleActionKey, false)
+            end
+        end)
+    end)
+end
+
 task.spawn(function()
     print("Auto-Fisher started with Watchdog Supervisor.")
     while getgenv().FishmanSession == mySession and getgenv().FishmanState._running do
         if (getgenv().FishmanState.Model.State.isFishing or getgenv().FishmanState.Model.State.isDeepSeaCatcher)
             and not isRecovering
+            and not getgenv().FishmanState._isEmergencyPaused
             and not getgenv().FishmanState.Model.State.isCurrentlyCrafting
             and not getgenv().FishmanState.Model.State.isCraftFlying then
             local cycleDone = false
-            local cycleOk, cycleErr = true, nil
+            local cycleOk, cycleResult = true, true
             activeCycleStart = os.clock()
             getgenv().FishmanLastCycleTime = activeCycleStart
 
             activeCycleThread = task.spawn(function()
-                cycleOk, cycleErr = pcall(DoFishingCycle)
+                cycleOk, cycleResult = pcall(DoFishingCycle)
                 cycleDone = true
             end)
 
@@ -2359,8 +2375,16 @@ task.spawn(function()
             activeCycleThread = nil
             activeCycleStart = nil
             if not cycleOk then
-                warn("[Fishman Watchdog] Caught cycle error: " .. tostring(cycleErr) .. " -> Auto-recovering...")
+                warn("[Fishman Watchdog] Caught cycle error: " .. tostring(cycleResult) .. " -> Auto-recovering...")
                 task.wait(0.5)
+            elseif cycleResult == false then
+                getgenv().FishmanState.Model.State.isFishing = false
+                getgenv().FishmanState.Model.State.isDeepSeaCatcher = false
+                local opts = getgenv().FishmanState.Fluent and getgenv().FishmanState.Fluent.Options
+                if opts then
+                    if opts.T_Fish and opts.T_Fish.Value then opts.T_Fish:SetValue(false, true) end
+                    if opts.T_DeepSea and opts.T_DeepSea.Value then opts.T_DeepSea:SetValue(false, true) end
+                end
             end
             getgenv().FishmanLastCycleTime = os.clock()
         else
@@ -2852,67 +2876,99 @@ getgenv().FishmanState.isFruitAlreadyStored = function(fruitName)
     return false
 end
 
+local isFruitActionBusy = false
+local pendingStoreRescan = false
+
 getgenv().FishmanState.storeFruits = function(fruitList)
+    if isFruitActionBusy then
+        pendingStoreRescan = true
+        return
+    end
     local character = LocalPlayer.Character
     local humanoid = character and character:FindFirstChild("Humanoid")
     local backpack = LocalPlayer:FindFirstChild("Backpack")
     if not character or not humanoid or not backpack then return end
     
-    local hasFruits = false
-    for _, tool in pairs(backpack:GetChildren()) do
-        if not tool:GetAttribute("StoreFailed") then
-            local matchedFruitName = matchSpecialFruit(tool, fruitList)
-            if matchedFruitName and not getgenv().FishmanState.isFruitAlreadyStored(matchedFruitName) then
-                hasFruits = true
-                break
-            end
-        end
-    end
-    
-    if not hasFruits then return end
-
-    local tempSavedState = pauseForFruitAction(humanoid)
-    
-    for _, tool in pairs(backpack:GetChildren()) do
-        if getgenv()._cancelStoreFruits then break end
-        if not tool:GetAttribute("StoreFailed") then
-            local matchedFruitName = matchSpecialFruit(tool, fruitList)
-            if matchedFruitName then
-                if getgenv().FishmanState.isFruitAlreadyStored(matchedFruitName) then
-                    if getgenv().FishmanState.Fluent then getgenv().FishmanState.Fluent:Notify({ Title = "Already Stored", Content = tool.Name .. " is already in storage! Skipping.", Duration = 3 }) end
-                else
-                    humanoid:EquipTool(tool)
-                    task.wait(0.2)
-                    
-                    pcall(function()
-                        ReplicatedStorage.Events.FruitStorage:InvokeServer(true)
-                    end)
-                    task.wait(0.5)
-                    
-                    if tool.Parent == character or tool.Parent == backpack then
-                        humanoid:UnequipTools()
-                        tool:SetAttribute("StoreFailed", true)
-                        if getgenv().FishmanState.Fluent then getgenv().FishmanState.Fluent:Notify({ Title = "Storage Full", Content = "Couldn't store: " .. tool.Name .. " (kept in inventory)", Duration = 3 }) end
-                    else
-                        if getgenv().FishmanState.Fluent then getgenv().FishmanState.Fluent:Notify({ Title = "Fruit Stored", Content = "Successfully stored: " .. tool.Name, Duration = 3 }) end
-                    end
-                    task.wait(0.5)
+    local function hasStorableFruit(bp)
+        if not bp then return false end
+        for _, tool in ipairs(bp:GetChildren()) do
+            if not tool:GetAttribute("StoreFailed") then
+                local matchedFruitName = matchSpecialFruit(tool, fruitList)
+                if matchedFruitName and not getgenv().FishmanState.isFruitAlreadyStored(matchedFruitName) then
+                    return true
                 end
             end
         end
+        return false
     end
 
-    resumeAfterFruitAction(tempSavedState)
+    if not hasStorableFruit(backpack) then return end
+
+    isFruitActionBusy = true
+    pendingStoreRescan = false
+    local tempSavedState = pauseForFruitAction(humanoid)
+
+    local ok, err = pcall(function()
+        repeat
+            pendingStoreRescan = false
+            character = LocalPlayer.Character
+            humanoid = character and character:FindFirstChild("Humanoid")
+            backpack = LocalPlayer:FindFirstChild("Backpack")
+            if not character or not humanoid or not backpack then break end
+
+            for _, tool in ipairs(backpack:GetChildren()) do
+                if getgenv()._cancelStoreFruits or not getgenv().FishmanState._running or getgenv().FishmanState._isEmergencyPaused then
+                    pendingStoreRescan = false
+                    break
+                end
+                if tool.Parent == backpack and not tool:GetAttribute("StoreFailed") then
+                    local matchedFruitName = matchSpecialFruit(tool, fruitList)
+                    if matchedFruitName then
+                        if getgenv().FishmanState.isFruitAlreadyStored(matchedFruitName) then
+                            if getgenv().FishmanState.Fluent then getgenv().FishmanState.Fluent:Notify({ Title = "Already Stored", Content = tool.Name .. " is already in storage! Skipping.", Duration = 3 }) end
+                        else
+                            humanoid:EquipTool(tool)
+                            task.wait(0.2)
+                            
+                            pcall(function()
+                                ReplicatedStorage.Events.FruitStorage:InvokeServer(true)
+                            end)
+                            task.wait(0.5)
+                            
+                            if tool.Parent == character or tool.Parent == backpack then
+                                humanoid:UnequipTools()
+                                tool:SetAttribute("StoreFailed", true)
+                                if getgenv().FishmanState.Fluent then getgenv().FishmanState.Fluent:Notify({ Title = "Storage Full", Content = "Couldn't store: " .. tool.Name .. " (kept in inventory)", Duration = 3 }) end
+                            else
+                                if getgenv().FishmanState.Fluent then getgenv().FishmanState.Fluent:Notify({ Title = "Fruit Stored", Content = "Successfully stored: " .. tool.Name, Duration = 3 }) end
+                            end
+                            task.wait(0.5)
+                        end
+                    end
+                end
+            end
+        until not pendingStoreRescan or getgenv()._cancelStoreFruits or not getgenv().FishmanState._running or getgenv().FishmanState._isEmergencyPaused or not hasStorableFruit(LocalPlayer:FindFirstChild("Backpack"))
+    end)
+
+    isFruitActionBusy = false
+    pendingStoreRescan = false
+    if not ok then
+        warn("[Fishman] Error in storeFruits: " .. tostring(err))
+    end
+    if getgenv().FishmanState._running and not getgenv().FishmanState._isEmergencyPaused then
+        resumeAfterFruitAction(tempSavedState)
+    end
 end
 
 getgenv().FishmanState.dropFruits = function(fruitList)
+    if isFruitActionBusy then return end
     local character = LocalPlayer.Character
     local humanoid = character and character:FindFirstChild("Humanoid")
     local backpack = LocalPlayer:FindFirstChild("Backpack")
     if not character or not humanoid or not backpack then return end
     
     local hasFruits = false
-    for _, tool in pairs(backpack:GetChildren()) do
+    for _, tool in ipairs(backpack:GetChildren()) do
         if matchSpecialFruit(tool, fruitList) then
             hasFruits = true
             break
@@ -2921,21 +2977,30 @@ getgenv().FishmanState.dropFruits = function(fruitList)
     
     if not hasFruits then return end
 
+    isFruitActionBusy = true
     local tempSavedState = pauseForFruitAction(humanoid)
     
-    for _, tool in pairs(backpack:GetChildren()) do
-        if getgenv()._cancelDropFruits then break end
-        if matchSpecialFruit(tool, fruitList) then
-            humanoid:EquipTool(tool)
-            task.wait(0.2)
-            VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Backspace, false, game)
-            task.wait(0.1)
-            VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Backspace, false, game)
-            if getgenv().FishmanState.Fluent then getgenv().FishmanState.Fluent:Notify({ Title = "Dropping Fruit", Content = "Dropped: " .. tool.Name, Duration = 3 }) end
-            task.wait(0.5)
+    local ok, err = pcall(function()
+        for _, tool in ipairs(backpack:GetChildren()) do
+            if getgenv()._cancelDropFruits or not getgenv().FishmanState._running or getgenv().FishmanState._isEmergencyPaused then break end
+            if tool.Parent == backpack and matchSpecialFruit(tool, fruitList) then
+                humanoid:EquipTool(tool)
+                task.wait(0.2)
+                VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Backspace, false, game)
+                task.wait(0.1)
+                VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Backspace, false, game)
+                if getgenv().FishmanState.Fluent then getgenv().FishmanState.Fluent:Notify({ Title = "Dropping Fruit", Content = "Dropped: " .. tool.Name, Duration = 3 }) end
+                task.wait(0.5)
+            end
         end
-    end
+    end)
 
-    resumeAfterFruitAction(tempSavedState)
+    isFruitActionBusy = false
+    if not ok then
+        warn("[Fishman] Error in dropFruits: " .. tostring(err))
+    end
+    if getgenv().FishmanState._running and not getgenv().FishmanState._isEmergencyPaused then
+        resumeAfterFruitAction(tempSavedState)
+    end
 end
 
