@@ -937,19 +937,39 @@ function Fluent:CreateWindow(options)
             box.Parent = frame
 
             local FakeInput = { Value = iArgs.Default or "" }
+            local isBoxFocused = false
+            box.Focused:Connect(function()
+                if not isBoxFocused then
+                    isBoxFocused = true
+                    focusedCustomBoxCount = focusedCustomBoxCount + 1
+                end
+            end)
             box:GetPropertyChangedSignal("Text"):Connect(function()
                 FakeInput.Value = box.Text
                 if not iArgs.Finished and iArgs.Callback then
-                    task.spawn(iArgs.Callback, box.Text)
+                    task.spawn(iArgs.Callback, box.Text, false)
                 end
             end)
             box.FocusLost:Connect(function()
+                if isBoxFocused then
+                    isBoxFocused = false
+                    focusedCustomBoxCount = math.max(0, focusedCustomBoxCount - 1)
+                end
                 FakeInput.Value = box.Text
-                if iArgs.Callback then
-                    task.spawn(iArgs.Callback, box.Text)
+                if iArgs.Finished and iArgs.Callback then
+                    task.spawn(iArgs.Callback, box.Text, true)
+                end
+                if iArgs.OnFocusLost then
+                    task.spawn(iArgs.OnFocusLost, box.Text)
                 end
             end)
-            FakeInput.SetValue = function(self, val) self.Value = val; box.Text = val; if iArgs.Callback then task.spawn(iArgs.Callback, val) end end
+            FakeInput.SetValue = function(self, val, silent)
+                self.Value = val
+                box.Text = val
+                if not silent and iArgs.Callback then
+                    task.spawn(iArgs.Callback, val, true)
+                end
+            end
             if not isTable and id then getgenv().FishmanState.Fluent.Options[id] = FakeInput end
             return FakeInput
         end
@@ -1003,6 +1023,19 @@ getgenv().FishmanState.Tabs = Tabs
 -- 🗺️ TELEPORT TAB UI
 -- ======================================================================
     local UI_Loaded = false
+    local function recordPSCodeToHistory(code)
+        code = type(code) == "string" and code:gsub("^%s*(.-)%s*$", "%1") or ""
+        if code ~= "" and not table.find(GlobalMem.FishmanPSCodeHistory, code) then
+            table.insert(GlobalMem.FishmanPSCodeHistory, 1, code)
+            while #GlobalMem.FishmanPSCodeHistory > 10 do
+                table.remove(GlobalMem.FishmanPSCodeHistory, #GlobalMem.FishmanPSCodeHistory)
+            end
+            if getgenv().FishmanState.Fluent.Options.D_PSCodeHistory then
+                getgenv().FishmanState.Fluent.Options.D_PSCodeHistory:SetValues(GlobalMem.FishmanPSCodeHistory)
+            end
+        end
+    end
+
     getgenv().FishmanState.Tabs.Teleport:AddInput("Input", {
         Title = "Private Server Code",
         Default = GlobalMem.FishmanPSCode,
@@ -1010,20 +1043,17 @@ getgenv().FishmanState.Tabs = Tabs
         Numeric = false,
         Finished = false,
         Callback = function(Value)
-            GlobalMem.FishmanPSCode = Value
-            if Value and Value ~= "" and not table.find(GlobalMem.FishmanPSCodeHistory, Value) then
-                table.insert(GlobalMem.FishmanPSCodeHistory, 1, Value)
-                while #GlobalMem.FishmanPSCodeHistory > 10 do
-                    table.remove(GlobalMem.FishmanPSCodeHistory, #GlobalMem.FishmanPSCodeHistory)
-                end
-                if getgenv().FishmanState.Fluent.Options.D_PSCodeHistory then
-                    getgenv().FishmanState.Fluent.Options.D_PSCodeHistory:SetValues(GlobalMem.FishmanPSCodeHistory)
-                end
-            end
+            local trimmed = type(Value) == "string" and Value:gsub("^%s*(.-)%s*$", "%1") or ""
+            GlobalMem.FishmanPSCode = trimmed
             if UI_Loaded then
                 GlobalMem.FishmanAutoRouteLobby = false
                 if getgenv().FishmanState.Fluent.Options.T_AutoRouteLobby then getgenv().FishmanState.Fluent.Options.T_AutoRouteLobby:SetValue(false) end
             end
+        end,
+        OnFocusLost = function(Value)
+            local trimmed = type(Value) == "string" and Value:gsub("^%s*(.-)%s*$", "%1") or ""
+            GlobalMem.FishmanPSCode = trimmed
+            recordPSCodeToHistory(trimmed)
             getgenv().FishmanState.SaveConfig()
         end
     })
@@ -1075,7 +1105,21 @@ getgenv().FishmanState.Tabs = Tabs
     })
 
     local function ExecuteTeleport(destination, psCode)
+        if isLobby and destination == "Lobby" then
+            if getgenv().FishmanState.Fluent then
+                getgenv().FishmanState.Fluent:Notify({ Title = "Lobby", Content = "You are already in the Lobby!", Duration = 3 })
+            end
+            return
+        end
+
         getgenv().FishmanState.isScriptTeleporting = true
+        -- Safety fallback: re-arm disconnect safeguards if no teleport actually initiates within 30s
+        task.delay(30, function()
+            if getgenv().FishmanSession == mySession and getgenv().FishmanState and getgenv().FishmanState._running then
+                getgenv().FishmanState.isScriptTeleporting = false
+            end
+        end)
+
         if getgenv().FishmanState.Fluent then
             getgenv().FishmanState.Fluent:Notify({
                 Title = "🚀 Teleport Sequence",
@@ -1085,56 +1129,60 @@ getgenv().FishmanState.Tabs = Tabs
         end
         if getgenv().FishmanState.UpdateTeleportMemory then getgenv().FishmanState.UpdateTeleportMemory(GlobalMem.FishmanAutoTeleport) end
         if isLobby then
-            if destination == "Lobby" then
-                getgenv().FishmanState.Fluent:Notify({ Title = "Lobby", Content = "You are already in the Lobby!", Duration = 3 })
-                return
-            end
             if psCode and psCode ~= "" and game.PrivateServerId == "" then
                 task.spawn(function()
-                    local events = ReplicatedStorage:WaitForChild("Events", 9e9)
-                    local reserved = events:WaitForChild("reserved", 9e9)
-                    pcall(function() reserved:InvokeServer(psCode) end)
+                    local events = ReplicatedStorage:WaitForChild("Events", 15)
+                    local reserved = events and events:WaitForChild("reserved", 15)
+                    if reserved then
+                        pcall(function() reserved:InvokeServer(psCode) end)
+                    end
                 end)
-                task.wait(5) 
+                task.wait(5)
             end
             
             local confirmArgs = { [1] = destination }
-            pcall(function()
-                if destination == "Lobby" then
-                    TeleportService:Teleport(getgenv().FishmanState.targetPlaceId, LocalPlayer)
-                else
-                    local playerGui = LocalPlayer:WaitForChild("PlayerGui", 20)
-                    local chooseType = playerGui:WaitForChild("chooseType", 20)
-                    local frame = chooseType:WaitForChild("Frame", 20)
-                    local remoteEvent = frame:WaitForChild("RemoteEvent", 20)
-                    
-                    if destination == "Second Sea" or destination == "First Sea" then
-                        print("Teleporting to " .. destination .. "...")
-                        if not game:IsLoaded() then
-                            game.Loaded:Wait()
-                        end
-
-                        -- Step 1: Open sea selection menu
-                        local args1 = {
-                            [1] = true;
-                        }
-                        remoteEvent:FireServer(unpack(args1))
-
-                        task.wait(0.5)
-
-                        -- Step 2: Confirm on ConfirmationPrompt
-                        local args2 = {
-                            [1] = destination;
-                        }
-                        local confirmationPrompt = LocalPlayer:WaitForChild("PlayerGui", 9e9):WaitForChild("ConfirmationPrompt", 9e9)
-                        confirmationPrompt:WaitForChild("RemoteEvent", 9e9):FireServer(unpack(args2))
-                    else
-                        remoteEvent:FireServer(unpack(confirmArgs))
+            local ok, teleErr = pcall(function()
+                local playerGui = LocalPlayer:WaitForChild("PlayerGui", 20)
+                local chooseType = playerGui and playerGui:WaitForChild("chooseType", 20)
+                local frame = chooseType and chooseType:WaitForChild("Frame", 20)
+                local remoteEvent = frame and frame:WaitForChild("RemoteEvent", 20)
+                if not remoteEvent then
+                    error("Lobby chooseType RemoteEvent not found within 20s")
+                end
+                
+                if destination == "Second Sea" or destination == "First Sea" then
+                    print("Teleporting to " .. destination .. "...")
+                    if not game:IsLoaded() then
+                        game.Loaded:Wait()
                     end
+
+                    -- Step 1: Open sea selection menu
+                    remoteEvent:FireServer(true)
+                    task.wait(0.5)
+
+                    -- Step 2: Confirm on ConfirmationPrompt
+                    local confirmationPrompt = playerGui:WaitForChild("ConfirmationPrompt", 15)
+                    local confirmRemote = confirmationPrompt and confirmationPrompt:WaitForChild("RemoteEvent", 15)
+                    if not confirmRemote then
+                        error("ConfirmationPrompt RemoteEvent not found within 15s")
+                    end
+                    confirmRemote:FireServer(destination)
+                else
+                    remoteEvent:FireServer(unpack(confirmArgs))
                 end
             end)
+            if not ok then
+                getgenv().FishmanState.isScriptTeleporting = false
+                warn("[Fishman Teleport] Lobby routing failed: " .. tostring(teleErr))
+            end
         else
-            TeleportService:Teleport(getgenv().FishmanState.targetPlaceId, LocalPlayer)
+            local ok, teleErr = pcall(function()
+                TeleportService:Teleport(getgenv().FishmanState.targetPlaceId, LocalPlayer)
+            end)
+            if not ok then
+                getgenv().FishmanState.isScriptTeleporting = false
+                warn("[Fishman Teleport] TeleportService failed: " .. tostring(teleErr))
+            end
         end
     end
 
@@ -1273,12 +1321,10 @@ getgenv().FishmanState.Tabs.Teleport:AddInput("I_HoverHeight", {
 
 local function EnsureHoverboardLoaded()
     if not getgenv().HoverboardController then
-        pcall(function()
-            loadstring(game:HttpGet("https://raw.githubusercontent.com/KENZAKI-arch/FISHMAN23/main/hoverboardfloat.lua?t="..tostring(tick())))()
-        end)
-        task.wait(1)
+        loadExternalGitScript("hoverboardfloat.lua", "hoverboardfloat.lua")
+        task.wait(0.5)
         if getgenv().HoverboardController and getgenv().HoverboardTargetHeight then
-            getgenv().HoverboardController.SetHeightValue(getgenv().HoverboardTargetHeight)
+            pcall(getgenv().HoverboardController.SetHeightValue, getgenv().HoverboardTargetHeight)
         end
     end
 end
@@ -1287,6 +1333,10 @@ getgenv().FishmanState.Tabs.Teleport:AddButton({
     Title = "🚀 Set Flight Height",
     Description = "Lifts your hoverboard to the target altitude.",
     Callback = function()
+        if isLobby then
+            getgenv().FishmanState.Fluent:Notify({ Title = "Error", Content = "Cannot use Hoverboard in Lobby!", Duration = 3 })
+            return
+        end
         print("[Hub] 'Set Flight Height' clicked!")
         EnsureHoverboardLoaded()
         if getgenv().HoverboardController and getgenv().HoverboardController.SetHeight then
@@ -1321,6 +1371,12 @@ getgenv().FishmanState.Tabs.Teleport:AddToggle("T_AutoSpawnShip", {
     Callback = function(Value)
         GlobalMem.FishmanAutoSpawnShip = Value
         getgenv().FishmanState.SaveConfig()
+        if isLobby then
+            if Value then
+                getgenv().FishmanState.Fluent:Notify({ Title = "Lobby", Content = "Auto Spawn Ship saved; will activate once in-game.", Duration = 3 })
+            end
+            return
+        end
         print("[Hub] 'Auto Spawn Ship' toggled " .. tostring(Value))
         if Value then
             EnsureHoverboardLoaded()
@@ -1457,6 +1513,10 @@ getgenv().FishmanState.Tabs.Teleport:AddButton({
         Title = "🛫 Start Flight",
         Description = "Begins advanced auto-navigation to the selected island.",
         Callback = function()
+            if isLobby then
+                getgenv().FishmanState.Fluent:Notify({ Title = "Error", Content = "Cannot fly in Lobby!", Duration = 3 })
+                return
+            end
             local character = LocalPlayer.Character
             if not character or not character.PrimaryPart then return end
             
