@@ -1781,25 +1781,164 @@ getgenv().FishmanState.Tabs.Teleport:AddButton({
             end
         end
     })
+    local PELI_REFILL_TRIGGER = 50000
+    local PELI_REFILL_TARGET  = 1000000
+
+    local function getLivePeliValue()
+        local stFolder = ReplicatedStorage:FindFirstChild("Stats" .. LocalPlayer.Name)
+        local st = stFolder and stFolder:FindFirstChild("Stats")
+        local peliObj = st and st:FindFirstChild("Peli")
+        if peliObj then
+            return tonumber(peliObj.Value)
+        end
+        return nil
+    end
+
     local legBaitInit = false
     local legBaitSeq = 0
-    local function setLegBaitFeatures(opts, enabled)
-        if opts.T_Fish and opts.T_Fish.Value ~= enabled then opts.T_Fish:SetValue(enabled) end
-        if opts.T_StrictReel and opts.T_StrictReel.Value ~= enabled then opts.T_StrictReel:SetValue(enabled) end
-        if opts.T_Buy and opts.T_Buy.Value ~= enabled then opts.T_Buy:SetValue(enabled) end
-        if opts.T_Craft and opts.T_Craft.Value ~= enabled then opts.T_Craft:SetValue(enabled) end
-        if opts.T_AntiLag then
-            if opts.T_AntiLag.Value ~= enabled then opts.T_AntiLag:SetValue(enabled) end
+    local legBaitReady = false
+    getgenv().FishmanState._isPeliRecoveryActive = false
+
+    local function evaluateLegBaitPeliGuard(opts)
+        if not opts or not opts.T_AutoLegBait or not opts.T_AutoLegBait.Value then return end
+        if not legBaitReady or isLobby or getgenv().FishmanState._isEmergencyPaused then return end
+
+        local curPeli = getLivePeliValue()
+        if curPeli == nil then return end
+
+        local mState = getgenv().FishmanState.Model and getgenv().FishmanState.Model.State
+        local busyCrafting = mState and (mState.isCurrentlyCrafting or mState.isCraftFlying)
+
+        if not getgenv().FishmanState._isPeliRecoveryActive then
+            if curPeli < PELI_REFILL_TRIGGER then
+                getgenv().FishmanState._isPeliRecoveryActive = true
+                print(string.format("[Auto Leg Bait] 💰 Low Peli (%d < %d)! Enabling Auto Fish + Auto Sell & disabling Strict Reel until %d Peli.", curPeli, PELI_REFILL_TRIGGER, PELI_REFILL_TARGET))
+                if opts.T_StrictReel and opts.T_StrictReel.Value ~= false then
+                    opts.T_StrictReel:SetValue(false)
+                end
+                if not busyCrafting then
+                    if opts.T_Fish and opts.T_Fish.Value ~= true then
+                        opts.T_Fish:SetValue(true)
+                    end
+                    if opts.T_Sell and opts.T_Sell.Value ~= true then
+                        opts.T_Sell:SetValue(true)
+                    end
+                end
+                if getgenv().FishmanState.Fluent and getgenv().FishmanState.Fluent.Notify then
+                    getgenv().FishmanState.Fluent:Notify({
+                        Title = "💰 Peli Recovery Active",
+                        Content = string.format("Peli (%d) < 50k! Reeling & selling ALL fish until 1,000,000 Peli.", curPeli),
+                        Duration = 5
+                    })
+                end
+            end
         else
-            pcall(function() RunService:Set3dRenderingEnabled(not enabled) end)
+            if curPeli >= PELI_REFILL_TARGET then
+                getgenv().FishmanState._isPeliRecoveryActive = false
+                print(string.format("[Auto Leg Bait] ✅ Max Peli reached (%d/%d)! Restoring Only Reel > 1.0 & disabling Auto Sell.", curPeli, PELI_REFILL_TARGET))
+                if opts.T_Sell and opts.T_Sell.Value ~= false then
+                    opts.T_Sell:SetValue(false)
+                end
+                if opts.T_StrictReel and opts.T_StrictReel.Value ~= true then
+                    opts.T_StrictReel:SetValue(true)
+                end
+                if not busyCrafting and opts.T_Fish and opts.T_Fish.Value ~= true then
+                    opts.T_Fish:SetValue(true)
+                end
+                if getgenv().FishmanState.Fluent and getgenv().FishmanState.Fluent.Notify then
+                    getgenv().FishmanState.Fluent:Notify({
+                        Title = "✅ Peli Maxed (1,000,000)",
+                        Content = "Restored Only Reel > 1.0 Multiplier & turned OFF Auto Sell!",
+                        Duration = 5
+                    })
+                end
+            else
+                -- Maintain Peli recovery settings while refilling (< 1,000,000)
+                if opts.T_StrictReel and opts.T_StrictReel.Value ~= false then
+                    opts.T_StrictReel:SetValue(false)
+                end
+                if not busyCrafting then
+                    if opts.T_Fish and opts.T_Fish.Value ~= true then
+                        opts.T_Fish:SetValue(true)
+                    end
+                    if opts.T_Sell and opts.T_Sell.Value ~= true then
+                        opts.T_Sell:SetValue(true)
+                    end
+                end
+            end
+        end
+    end
+
+    local function setLegBaitFeatures(opts, enabled)
+        if not enabled then
+            legBaitReady = false
+            getgenv().FishmanState._isPeliRecoveryActive = false
+            if opts.T_Fish and opts.T_Fish.Value ~= false then opts.T_Fish:SetValue(false) end
+            if opts.T_StrictReel and opts.T_StrictReel.Value ~= false then opts.T_StrictReel:SetValue(false) end
+            if opts.T_Sell and opts.T_Sell.Value ~= false then opts.T_Sell:SetValue(false) end
+            if opts.T_Buy and opts.T_Buy.Value ~= false then opts.T_Buy:SetValue(false) end
+            if opts.T_Craft and opts.T_Craft.Value ~= false then opts.T_Craft:SetValue(false) end
+            if opts.T_AntiLag then
+                if opts.T_AntiLag.Value ~= false then opts.T_AntiLag:SetValue(false) end
+            else
+                pcall(function() RunService:Set3dRenderingEnabled(true) end)
+            end
+            if getgenv().FishmanState.Fluent and getgenv().FishmanState.Fluent.Notify then
+                getgenv().FishmanState.Fluent:Notify({
+                    Title = "Auto Leg Bait",
+                    Content = "Turned OFF: Auto Fish, Strict Reel, Auto Sell, Auto Buy, Auto Craft, & Anti-Lag",
+                    Duration = 3
+                })
+            end
+            return
+        end
+
+        local curPeli = getLivePeliValue()
+        local needsPeliNow = (curPeli ~= nil and curPeli < PELI_REFILL_TRIGGER)
+        getgenv().FishmanState._isPeliRecoveryActive = needsPeliNow
+        legBaitReady = true
+
+        if opts.T_Fish and opts.T_Fish.Value ~= true then opts.T_Fish:SetValue(true) end
+        if opts.T_StrictReel and opts.T_StrictReel.Value ~= (not needsPeliNow) then opts.T_StrictReel:SetValue(not needsPeliNow) end
+        if opts.T_Sell and opts.T_Sell.Value ~= needsPeliNow then opts.T_Sell:SetValue(needsPeliNow) end
+        if opts.T_Buy and opts.T_Buy.Value ~= true then opts.T_Buy:SetValue(true) end
+        if opts.T_Craft and opts.T_Craft.Value ~= true then opts.T_Craft:SetValue(true) end
+        if opts.T_AntiLag then
+            if opts.T_AntiLag.Value ~= true then opts.T_AntiLag:SetValue(true) end
+        else
+            pcall(function() RunService:Set3dRenderingEnabled(false) end)
         end
         if getgenv().FishmanState.Fluent and getgenv().FishmanState.Fluent.Notify then
             getgenv().FishmanState.Fluent:Notify({
                 Title = "Auto Leg Bait",
-                Content = enabled and "Turned ON: Auto Fish, Strict Reel, Auto Buy, Auto Craft, & Anti-Lag" or "Turned OFF: Auto Fish, Strict Reel, Auto Buy, Auto Craft, & Anti-Lag",
-                Duration = 3
+                Content = needsPeliNow
+                    and string.format("Started in Peli Recovery Mode (%d < 50k): Auto Fish + Auto Sell ON until 1M Peli!", curPeli)
+                    or "Turned ON: Auto Fish, Strict Reel, Auto Buy, Auto Craft, & Anti-Lag",
+                Duration = 4
             })
         end
+    end
+
+    -- Monitor Peli continuously while Auto Leg Bait is enabled (both reactive signal + 1s fallback)
+    if not isLobby then
+        task.spawn(function()
+            pcall(function()
+                local stFolder = ReplicatedStorage:WaitForChild("Stats" .. LocalPlayer.Name, 60)
+                local st = stFolder and stFolder:WaitForChild("Stats", 30)
+                local peliObj = st and st:WaitForChild("Peli", 30)
+                if peliObj and getgenv().FishmanState._running then
+                    getgenv().FishmanState.addConn(peliObj:GetPropertyChangedSignal("Value"):Connect(function()
+                        local opts = getgenv().FishmanState.Fluent and getgenv().FishmanState.Fluent.Options
+                        if opts then pcall(evaluateLegBaitPeliGuard, opts) end
+                    end))
+                end
+            end)
+            while getgenv().FishmanSession == mySession and getgenv().FishmanState._running do
+                local opts = getgenv().FishmanState.Fluent and getgenv().FishmanState.Fluent.Options
+                if opts then pcall(evaluateLegBaitPeliGuard, opts) end
+                task.wait(1)
+            end
+        end)
     end
     getgenv().FishmanState.Tabs.Fishing:AddToggle("T_AutoLegBait", {
         Title = "Auto Leg Bait (All-In-One)",
@@ -2861,9 +3000,11 @@ task.spawn(function()
                 end
             end
 
+            local curPeli = getLivePeliValue() or 0
+            local peliModeTag = getgenv().FishmanState._isPeliRecoveryActive and " [REFILLING TO 1M]" or ""
             SessionSummaryPara:SetDesc(string.format(
-                "Uptime: %s\nTotal Casts: %d\nLegendary Caught: %d (%.1f/hr)\nLegendary Bait: %d/300",
-                formatDuration(elapsed), casts, totalLeg, perHour, legBaitCount
+                "Uptime: %s\nTotal Casts: %d\nLegendary Caught: %d (%.1f/hr)\nLegendary Bait: %d/300\nPeli: %d / 1,000,000%s",
+                formatDuration(elapsed), casts, totalLeg, perHour, legBaitCount, curPeli, peliModeTag
             ))
 
             local legList = getgenv().FishmanState.LEGENDARY_FISHES or {}

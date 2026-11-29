@@ -1862,6 +1862,9 @@ if not isLobby then
             local currentPeli = (peliObject and tonumber(peliObject.Value)) or 0
             if currentPeli < MAX_PELI then
                 for _, fishName in ipairs(fishToSell) do
+                    if peliObject and (tonumber(peliObject.Value) or 0) >= MAX_PELI then
+                        break
+                    end
                     if (tonumber(inventoryData[fishName]) or 0) >= 1 then
                         pcall(function() sellEvent:InvokeServer({ Fish = fishName, All = true, Method = "SellFish" }) end)
                     end
