@@ -410,15 +410,6 @@ if not isLobby then
         local connection = nil
         local noclipConnection = nil
         
-        function navigator:Cancel()
-            self._isNavigating = false
-            if bv then bv:Destroy() end
-            if bg then bg:Destroy() end
-            if humanoid then humanoid.PlatformStand = false end
-            if connection then connection:Disconnect() end
-            if noclipConnection then noclipConnection:Disconnect() end
-        end
-        
         function navigator:TogglePause()
             self._isPaused = not self._isPaused
             if self._isPaused then
@@ -1100,7 +1091,7 @@ if not isLobby then
                     end
 
                     local dt = RunService.Heartbeat:Wait()
-                    local moveDir = (horizDist > 0.1) and horizDiff.Unit or (Vector3.new(targetPos.X - curPos.X, 0, targetPos.Z - curPos.Z).Unit)
+                    local moveDir = safeFlatUnit((horizDist > 0.1) and horizDiff or (targetPos - curPos), hrp.CFrame.LookVector)
 
                     if (curPos - lastPos).Magnitude < 0.25 then
                         stuckTimer = stuckTimer + dt
@@ -1251,8 +1242,16 @@ if not isLobby then
             if part:IsA("BasePart") then table.insert(craftParts, part) end
         end
         
-        while getgenv().FishmanState.Model.State.isCraftFlying and (tick() - startTime) < maxDuration do
+        local reachedDestination = false
+        local wasCancelled = false
+        while getgenv().FishmanState.Model.State.isCraftFlying
+            and getgenv().FishmanState._running
+            and getgenv().FishmanSession == mySession
+            and not getgenv().FishmanState._isEmergencyPaused
+            and rootPart.Parent
+            and (tick() - startTime) < maxDuration do
             if not getgenv().FishmanState.Model.State.autoCraft and not getgenv().FishmanState.Model.State.isRefillingMegBait and not getgenv().FishmanState.Model.State.isManualTraveling and not getgenv().FishmanState.Model.State.isCurrentlyCrafting then
+                wasCancelled = true
                 break
             end
             
@@ -1262,6 +1261,7 @@ if not isLobby then
             local totalDist = (targetVector - currentPos).Magnitude
             
             if totalDist <= 4 or (flatDist <= 3 and math.abs(targetVector.Y - currentPos.Y) <= 5) then
+                reachedDestination = true
                 break
             end
             
@@ -1276,7 +1276,8 @@ if not isLobby then
             if moveDist > 0.5 then
                 local unitDir = moveDir.Unit
                 bv.Velocity = unitDir * math.min(speed, moveDist * 15 + 10)
-                bg.CFrame = CFrame.lookAt(currentPos, currentPos + Vector3.new(unitDir.X, 0, unitDir.Z))
+                local lookDir = safeFlatUnit(unitDir, rootPart.CFrame.LookVector)
+                bg.CFrame = CFrame.lookAt(currentPos, currentPos + lookDir)
             else
                 bv.Velocity = Vector3.zero
             end
@@ -1291,12 +1292,18 @@ if not isLobby then
             task.wait(0.03)
         end
         
-        bv.Velocity = Vector3.zero
-        rootPart.CFrame = CFrame.new(targetVector) * rootPart.CFrame.Rotation
-        rootPart.AssemblyLinearVelocity = Vector3.zero
-        rootPart.AssemblyAngularVelocity = Vector3.zero
-        
-        print(string.format("[AutoCraft] Arrived at %d %d %d!", math.round(targetVector.X), math.round(targetVector.Y), math.round(targetVector.Z)))
+        if bv and bv.Parent then bv.Velocity = Vector3.zero end
+        if rootPart and rootPart.Parent then
+            if reachedDestination or (not wasCancelled and not getgenv().FishmanState._isEmergencyPaused and getgenv().FishmanState._running and (rootPart.Position - targetVector).Magnitude <= 35) then
+                rootPart.CFrame = CFrame.new(targetVector) * rootPart.CFrame.Rotation
+                print(string.format("[AutoCraft] Arrived at %d %d %d!", math.round(targetVector.X), math.round(targetVector.Y), math.round(targetVector.Z)))
+            else
+                print("[AutoCraft] Flight stopped early before reaching destination.")
+            end
+            rootPart.AssemblyLinearVelocity = Vector3.zero
+            rootPart.AssemblyAngularVelocity = Vector3.zero
+        end
+        restoreCoreBodyCollision(character)
         getgenv().FishmanState.Model.State.isCraftFlying = false
     end
 
@@ -1457,7 +1464,7 @@ if not isLobby then
         
         local hasAnyLegendary = false
         for _, legFish in ipairs(LEGENDARY_FISHES) do
-            local fishCount = inventoryData[legFish] or 0
+            local fishCount = tonumber(inventoryData[legFish]) or 0
             if fishCount > 0 then
                 hasAnyLegendary = true
                 print(string.format("[AutoCraft] Found %s: %d", legFish, fishCount))
@@ -1484,83 +1491,103 @@ if not isLobby then
             getgenv().FishmanState.Model.State.isCurrentlyCrafting = false 
             return 
         end
-        local originalPos = hrp.Position
         
         -- Preserve previous states
         local wasFishing = getgenv().FishmanState.Model.State.isFishing
         local wasDeepSea = getgenv().FishmanState.Model.State.isDeepSeaCatcher
-        local wasAutoBuy = getgenv().FishmanState.Model.State.autoBuy
         local wasAutoSell = getgenv().FishmanState.Model.State.autoSell
         local wasAutoTravel = getgenv().FishmanState.Model.State.isAutoTraveling
         local wasAutoCraft = getgenv().FishmanState.Model.State.autoCraft
         
-        -- Temporarily suspend fishing, selling, and normal auto-travel
-        getgenv().FishmanState.Model.State.isFishing = false
-        getgenv().FishmanState.Model.State.isDeepSeaCatcher = false
-        getgenv().FishmanState.Model.State.autoSell = false
-        getgenv().FishmanState.Model.State.isAutoTraveling = false
-        getgenv().FishmanState.Model.State.autoCraft = true
-        getgenv().FishmanState.Model.State.travelMessage = "Going to 162 9 -54..."
-        
-        getgenv().FishmanState.Model.DisableFlight()
-        getgenv().FishmanState.Model.UnequipRod()
-        task.wait(1)
-        
-        getgenv().FishmanState.Model.EnableFlight()
-        getgenv().FishmanState.Model.CraftFlyPath({ craftPos })
-        
-        print("[AutoCraft] Arrived at 162 9 -54! Talking to Sen and crafting Legendary Bait...")
-        task.wait(0.5)
-        SafeInvokeQuest(true)
-        task.wait(0.5)
-        
-        local currentInv = getgenv().FishmanState.Model.GetInventoryData() or inventoryData
-        for _, legFish in ipairs(LEGENDARY_FISHES) do
-            local count = currentInv[legFish] or 0
-            if count > 0 then
-                print(string.format("[AutoCraft] Crafting %dx %s into Legendary Bait...", count, legFish))
-                pcall(function()
-                    craftingRemote:InvokeServer({
-                        Count = count,
-                        ExtraData = { ["Legendary Fish"] = legFish },
-                        Method = "Craft",
-                        BlueprintItem = "Legendary Fish Bait"
-                    })
-                end)
-                task.wait(0.5)
+        local craftOk, craftErr = pcall(function()
+            -- Temporarily suspend fishing, selling, and normal auto-travel
+            getgenv().FishmanState.Model.State.isFishing = false
+            getgenv().FishmanState.Model.State.isDeepSeaCatcher = false
+            getgenv().FishmanState.Model.State.autoSell = false
+            getgenv().FishmanState.Model.State.isAutoTraveling = false
+            getgenv().FishmanState.Model.State.autoCraft = true
+            getgenv().FishmanState.Model.State.travelMessage = "Going to 162 9 -54..."
+            
+            getgenv().FishmanState.Model.DisableFlight()
+            getgenv().FishmanState.Model.UnequipRod()
+            task.wait(1)
+            if not getgenv().FishmanState._running or getgenv().FishmanState._isEmergencyPaused or getgenv().FishmanSession ~= mySession then
+                return
             end
-        end
-        
-        SafeInvokeQuest(false)
-        task.wait(0.3)
-        
-        local returnTarget = getgenv().FishmanState.Model.State.finalTarget or Vector3.new(104, 9, -56)
-        print(string.format("[AutoCraft] Crafting completed! Returning to fishing spot (%d %d %d)...", math.round(returnTarget.X), math.round(returnTarget.Y), math.round(returnTarget.Z)))
-        getgenv().FishmanState.Model.State.travelMessage = "Returning to fishing spot..."
-        getgenv().FishmanState.Model.CraftFlyPath({ returnTarget })
-        
-        getgenv().FishmanState.Model.State.autoCraft = wasAutoCraft
-        getgenv().FishmanState.Model.DisableFlight()
-        getgenv().FishmanState.Model.EquipRod()
-        
-        local opts = getgenv().FishmanState.Fluent and getgenv().FishmanState.Fluent.Options
-        local resumeFishing = wasFishing or (opts and opts.T_Fish and opts.T_Fish.Value == true)
-        local resumeDeepSea = wasDeepSea or (opts and opts.T_DeepSea and opts.T_DeepSea.Value == true)
+            
+            getgenv().FishmanState.Model.EnableFlight()
+            getgenv().FishmanState.Model.CraftFlyPath({ craftPos })
+            if not getgenv().FishmanState._running or getgenv().FishmanState._isEmergencyPaused or getgenv().FishmanSession ~= mySession then
+                return
+            end
+            
+            print("[AutoCraft] Arrived at 162 9 -54! Talking to Sen and crafting Legendary Bait...")
+            task.wait(0.5)
+            SafeInvokeQuest(true)
+            task.wait(0.5)
+            
+            local currentInv = getgenv().FishmanState.Model.GetInventoryData() or inventoryData
+            for _, legFish in ipairs(LEGENDARY_FISHES) do
+                if not getgenv().FishmanState._running or getgenv().FishmanState._isEmergencyPaused then break end
+                local count = tonumber(currentInv[legFish]) or 0
+                if count > 0 and craftingRemote then
+                    print(string.format("[AutoCraft] Crafting %dx %s into Legendary Bait...", count, legFish))
+                    pcall(function()
+                        craftingRemote:InvokeServer({
+                            Count = count,
+                            ExtraData = { ["Legendary Fish"] = legFish },
+                            Method = "Craft",
+                            BlueprintItem = "Legendary Fish Bait"
+                        })
+                    end)
+                    task.wait(0.5)
+                end
+            end
+            
+            SafeInvokeQuest(false)
+            task.wait(0.3)
+            if not getgenv().FishmanState._running or getgenv().FishmanState._isEmergencyPaused then
+                return
+            end
+            
+            local returnTarget = getgenv().FishmanState.Model.State.finalTarget or Vector3.new(104, 9, -56)
+            print(string.format("[AutoCraft] Crafting completed! Returning to fishing spot (%d %d %d)...", math.round(returnTarget.X), math.round(returnTarget.Y), math.round(returnTarget.Z)))
+            getgenv().FishmanState.Model.State.travelMessage = "Returning to fishing spot..."
+            getgenv().FishmanState.Model.CraftFlyPath({ returnTarget })
+        end)
 
+        pcall(getgenv().FishmanState.Model.DisableFlight)
         getgenv().FishmanState.Model.State.isCurrentlyCrafting = false
         getgenv().FishmanState.Model.State.travelMessage = ""
+
+        if not craftOk then
+            warn("[AutoCraft] Error during ForceCraftAll: " .. tostring(craftErr))
+            SafeInvokeQuest(false)
+        end
+
+        if not getgenv().FishmanState._running or getgenv().FishmanState._isEmergencyPaused or getgenv().FishmanSession ~= mySession then
+            return
+        end
+
+        getgenv().FishmanState.Model.State.autoCraft = wasAutoCraft
+        local opts = getgenv().FishmanState.Fluent and getgenv().FishmanState.Fluent.Options
+        local resumeFishing = wasFishing or (opts and opts.T_Fish and opts.T_Fish.Value == true) or false
+        local resumeDeepSea = wasDeepSea or (opts and opts.T_DeepSea and opts.T_DeepSea.Value == true) or false
+
         getgenv().FishmanState.Model.State.autoSell = wasAutoSell
         getgenv().FishmanState.Model.State.isAutoTraveling = wasAutoTravel
         getgenv().FishmanState.Model.State.isDeepSeaCatcher = resumeDeepSea
         getgenv().FishmanState.Model.State.isFishing = resumeFishing
         
         if resumeFishing or resumeDeepSea or getgenv().FishmanState.isAFKModeActive then
-            getgenv().FishmanState.Model.EquipRod()
+            pcall(getgenv().FishmanState.Model.EquipRod)
         end
         
-        print(string.format("[AutoCraft] ✅ Successfully crafted legendary bait and returned to fishing spot! (Resumed AutoFish: %s, DeepSea: %s)", tostring(resumeFishing), tostring(resumeDeepSea)))
-        if getgenv().FishmanState.Fluent then
-            getgenv().FishmanState.Fluent:Notify({ Title = "Craft All", Content = "Finished crafting Legendary Bait and returned to fishing spot!", Duration = 4 })
+        if craftOk then
+            print(string.format("[AutoCraft] ✅ Successfully crafted legendary bait and returned to fishing spot! (Resumed AutoFish: %s, DeepSea: %s)", tostring(resumeFishing), tostring(resumeDeepSea)))
+            if getgenv().FishmanState.Fluent then
+                getgenv().FishmanState.Fluent:Notify({ Title = "Craft All", Content = "Finished crafting Legendary Bait and returned to fishing spot!", Duration = 4 })
+            end
         end
     end
     
@@ -1603,32 +1630,46 @@ if not isLobby then
     getgenv().FishmanState.Model.BuyNearestBait = function()
         if getgenv().FishmanState.Model.State.isBuying then return end
         if not buyableItems or not shopEvent then return end
+        local character = LocalPlayer.Character
+        local rootPart = character and character:FindFirstChild("HumanoidRootPart")
+        if not rootPart then return end
+
         getgenv().FishmanState.Model.State.isBuying = true
         pcall(function()
-            local character = LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
-            local rootPart  = character:WaitForChild("HumanoidRootPart", 5)
-            if not rootPart then return end
             local nearest, nearestDist = nil, BAIT_SEARCH_RADIUS
 
             if not cachedBaitItems then
                 cachedBaitItems = {}
                 for _, item in ipairs(buyableItems:GetChildren()) do
-                    if string.find(string.lower(item.Name), "bait") then
+                    if string.find(string.lower(item.Name), "bait", 1, true) then
                         table.insert(cachedBaitItems, item)
                     end
                 end
                 getgenv().FishmanState.addConn(buyableItems.ChildAdded:Connect(function(item)
-                    if string.find(string.lower(item.Name), "bait") then
+                    if item and string.find(string.lower(item.Name), "bait", 1, true) then
                         table.insert(cachedBaitItems, item)
                     end
                 end))
             end
 
-            for _, item in ipairs(cachedBaitItems) do
-                local pos = (item:IsA("Model") and item.PrimaryPart and item.PrimaryPart.Position) or (item:IsA("BasePart") and item.Position)
-                if pos then
-                    local d = (rootPart.Position - pos).Magnitude
-                    if d < nearestDist then nearestDist = d; nearest = item end
+            for idx = #cachedBaitItems, 1, -1 do
+                local item = cachedBaitItems[idx]
+                if not item or not item.Parent then
+                    table.remove(cachedBaitItems, idx)
+                else
+                    local pos = nil
+                    if item:IsA("BasePart") then
+                        pos = item.Position
+                    elseif item:IsA("Model") then
+                        pos = (item.PrimaryPart and item.PrimaryPart.Position) or item:GetPivot().Position
+                    end
+                    if pos then
+                        local d = (rootPart.Position - pos).Magnitude
+                        if d < nearestDist then
+                            nearestDist = d
+                            nearest = item
+                        end
+                    end
                 end
             end
 
