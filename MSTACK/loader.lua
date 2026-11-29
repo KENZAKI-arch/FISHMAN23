@@ -11,10 +11,14 @@ local ALLOWED_PLACE_IDS = {
 if game.PlaceId == 0 and not game:IsLoaded() then
     game.Loaded:Wait()
 end
+while game.PlaceId == 0 do
+    task.wait(0.2)
+end
 if not ALLOWED_PLACE_IDS[game.PlaceId] then
     warn(string.format("[Fishman Loader] Unsupported PlaceId (%s). Script will not load.", tostring(game.PlaceId)))
     return
 end
+getgenv().FishmanAllowedPlaces = ALLOWED_PLACE_IDS
 
 if getgenv().FishmanLoaderLastExecuted and (tick() - getgenv().FishmanLoaderLastExecuted < 10) then
     warn("[Fishman Loader] Aborting duplicate execution (preventing autoexec/queue_on_teleport overlap)")
@@ -102,13 +106,34 @@ if ok and type(body) == "string" then
 end
 getgenv().FishmanGitRef = ref
 
-local scriptURL = "https://raw.githubusercontent.com/KENZAKI-arch/FISHMAN23/" .. ref .. "/MSTACK/Modularized/Main.lua?t=" .. tostring(os.time())
+local scriptURL = "https://raw.githubusercontent.com/KENZAKI-arch/FISHMAN23/" .. ref .. "/MSTACK/Modularized/Main.lua"
 
 print("[Fishman Loader] Loading modular Main.lua...")
-local success, err = pcall(function()
-    loadstring(game:HttpGet(scriptURL))()
-end)
+local mainSource = nil
+for attempt = 1, 3 do
+    local fetchOk, res = pcall(function()
+        return game:HttpGet(scriptURL .. "?t=" .. tostring(os.time()) .. "_" .. tostring(attempt))
+    end)
+    if fetchOk and type(res) == "string" and #res > 0 and not res:match("^404:") and not res:match("^<!DOCTYPE") then
+        mainSource = res
+        break
+    end
+    warn(string.format("[Fishman Loader] Attempt %d/3 failed fetching Main.lua: %s", attempt, tostring(res)))
+    if attempt < 3 then task.wait(0.5) end
+end
 
+if not mainSource then
+    warn("[Fishman Loader] Aborting: Could not download Main.lua after 3 attempts.")
+    return
+end
+
+local mainChunk, compileErr = loadstring(mainSource, "@Main.lua")
+if not mainChunk then
+    warn("[Fishman Loader] Syntax/compile error in Main.lua: " .. tostring(compileErr))
+    return
+end
+
+local success, err = pcall(mainChunk)
 if not success then
-    warn("[Fishman Loader] Failed to load joinersystem: " .. tostring(err))
+    warn("[Fishman Loader] Failed to execute Main.lua: " .. tostring(err))
 end
