@@ -1014,6 +1014,7 @@ local Tabs = {
     Navigation = Window:AddTab({ Title = "Navigation", Icon = "map" }),
     Fishing = Window:AddTab({ Title = "Fishing", Icon = "anchor" }),
     Autofarm = Window:AddTab({ Title = "Autofarm", Icon = "swords" }),
+    Sourcing = Window:AddTab({ Title = "Sourcing", Icon = "package" }),
     Status = Window:AddTab({ Title = "Status", Icon = "bar-chart" }),
     Settings = Window:AddTab({ Title = "Settings", Icon = "settings" })
 }
@@ -1752,6 +1753,14 @@ getgenv().FishmanState.Tabs.Teleport:AddButton({
             if getgenv().FishmanState.Model.EquipRod then
                 pcall(getgenv().FishmanState.Model.EquipRod)
             end
+            -- Equip "Skilled Fisherman" (+15% lure speed) for maximum bite rate
+            task.spawn(function()
+                pcall(function()
+                    local events = ReplicatedStorage:WaitForChild("Events", 10)
+                    local titles = events and events:WaitForChild("Titles", 10)
+                    if titles then titles:InvokeServer("Skilled Fisherman") end
+                end)
+            end)
         elseif not getgenv().FishmanState.Model.State.isDeepSeaCatcher then
             if getgenv().FishmanState.Model.AbortActiveFishingCycle then
                 pcall(getgenv().FishmanState.Model.AbortActiveFishingCycle)
@@ -2890,6 +2899,527 @@ task.spawn(function()
         task.wait(2)
     end
 end)
+
+-- ======================================================================
+-- 📦 SOURCING TAB UI (Script Player Detector & Fleet Inventory Viewer)
+-- ======================================================================
+do
+    local sourcingSearchQuery = ""
+    local includeAllServerPlayers = false
+    local selectedAccountName = LocalPlayer.Name
+    local cachedAccountsList = {}
+    local cachedAccountByName = {}
+    local tagUsernameInput = ""
+    local autoAcceptScriptTrades = false
+    local scriptPlayerESPEnabled = false
+
+    local FleetOverviewPara = getgenv().FishmanState.Tabs.Sourcing:AddParagraph({
+        Title = "📡 Script Fleet & Server Summary",
+        Content = "Scanning for Fishman script accounts..."
+    })
+
+    getgenv().FishmanState.Tabs.Sourcing:AddInput("I_SourcingSearch", {
+        Title = "🔍 Search Item",
+        Default = "",
+        Placeholder = "e.g. Bait, Leopard, Mochi, Chest...",
+        Numeric = false,
+        Finished = false,
+        Callback = function(Value)
+            sourcingSearchQuery = tostring(Value or ""):gsub("^%s*(.-)%s*$", "%1")
+        end
+    })
+
+    local SourcingResultsPara = getgenv().FishmanState.Tabs.Sourcing:AddParagraph({
+        Title = "📦 Stock Across Detected Accounts",
+        Content = "Loading account inventories..."
+    })
+
+    local D_SourcingAccount = getgenv().FishmanState.Tabs.Sourcing:AddDropdown("D_SourcingAccount", {
+        Title = "Inspect Account",
+        Values = { LocalPlayer.Name },
+        Multi = false,
+        Default = LocalPlayer.Name,
+        Callback = function(Value)
+            if type(Value) == "string" and Value ~= "" then
+                -- Strip status badge prefix if present (e.g. "[HERE] User" -> "User")
+                local clean = Value:match("%]%s*(.+)$") or Value
+                selectedAccountName = clean
+            end
+        end
+    })
+
+    local AccountInspectorPara = getgenv().FishmanState.Tabs.Sourcing:AddParagraph({
+        Title = "🎒 Selected Account Inventory",
+        Content = "Select an account above to view full inventory."
+    })
+
+    local function formatCountMap(map, maxEntries)
+        if type(map) ~= "table" then return "None" end
+        local list = {}
+        for k, v in pairs(map) do
+            local n = tonumber(v) or 0
+            if n > 0 then
+                table.insert(list, { name = tostring(k), count = n })
+            end
+        end
+        if #list == 0 then return "None" end
+        table.sort(list, function(a, b)
+            if a.count ~= b.count then return a.count > b.count end
+            return a.name < b.name
+        end)
+        local parts = {}
+        local limit = maxEntries or #list
+        for i = 1, math.min(#list, limit) do
+            table.insert(parts, string.format("%dx %s", list[i].count, list[i].name))
+        end
+        if #list > limit then
+            table.insert(parts, string.format("(+%d more)", #list - limit))
+        end
+        return table.concat(parts, ", ")
+    end
+
+    local function formatAgeShort(secs)
+        secs = math.max(0, math.floor(tonumber(secs) or 0))
+        if secs < 60 then return secs .. "s ago" end
+        if secs < 3600 then return math.floor(secs / 60) .. "m ago" end
+        return math.floor(secs / 3600) .. "h ago"
+    end
+
+    local lastDropdownSig = ""
+    local function refreshSourcingUI()
+        if not getgenv().FishmanState.GetSourcingAccounts then return end
+        local accounts = getgenv().FishmanState.GetSourcingAccounts(includeAllServerPlayers)
+        cachedAccountsList = accounts
+        table.clear(cachedAccountByName)
+
+        local inServerScriptCount = 0
+        local onlineOtherServerCount = 0
+        local offlineCachedCount = 0
+        local totalLegBait = 0
+        local totalFruits = 0
+        local totalChests = 0
+
+        local dropdownLabels = {}
+        local sigParts = {}
+
+        for _, acc in ipairs(accounts) do
+            cachedAccountByName[string.lower(acc.username)] = acc
+            local badge
+            if acc.isSelf then
+                badge = "[YOU]"
+                inServerScriptCount += 1
+            elseif acc.inCurrentServer and acc.isScriptUser then
+                badge = "[IN SERVER]"
+                inServerScriptCount += 1
+            elseif acc.isOnline and acc.isScriptUser then
+                badge = "[ONLINE]"
+                onlineOtherServerCount += 1
+            elseif acc.inCurrentServer then
+                badge = "[PLAYER]"
+            else
+                badge = "[OFFLINE]"
+                offlineCachedCount += 1
+            end
+
+            if acc.isScriptUser then
+                totalLegBait += (acc.baits and acc.baits.Legendary) or 0
+                if type(acc.storedFruits) == "table" then
+                    for _, c in pairs(acc.storedFruits) do totalFruits += (tonumber(c) or 0) end
+                end
+                if type(acc.backpackFruits) == "table" then
+                    for _, c in pairs(acc.backpackFruits) do totalFruits += (tonumber(c) or 0) end
+                end
+                if type(acc.trackedItems) == "table" then
+                    for k, c in pairs(acc.trackedItems) do
+                        if string.find(string.lower(k), "chest", 1, true) then
+                            totalChests += (tonumber(c) or 0)
+                        end
+                    end
+                end
+            end
+
+            local label = badge .. " " .. acc.username
+            table.insert(dropdownLabels, label)
+            table.insert(sigParts, label)
+        end
+
+        local newSig = table.concat(sigParts, "|")
+        if newSig ~= lastDropdownSig and #dropdownLabels > 0 then
+            lastDropdownSig = newSig
+            D_SourcingAccount:SetValues(dropdownLabels)
+        end
+
+        FleetOverviewPara:SetDesc(string.format(
+            "Script Users in Server: %d  |  Online Elsewhere: %d  |  Saved: %d\nFleet Totals -> Leg Bait: %d  |  Fruits: %d  |  Chests: %d",
+            inServerScriptCount, onlineOtherServerCount, offlineCachedCount,
+            totalLegBait, totalFruits, totalChests
+        ))
+
+        -- Update Search / Stock Leaderboard
+        local qLower = string.lower(sourcingSearchQuery)
+        local stockLines = {}
+        for _, acc in ipairs(accounts) do
+            local locTag = acc.isSelf and "YOU"
+                or (acc.inCurrentServer and (acc.isScriptUser and "HERE-SCRIPT" or "HERE-PUBLIC"))
+                or (acc.isOnline and ("ONLINE:" .. tostring(acc.seaName or "?")))
+                or ("OFFLINE " .. formatAgeShort(acc.ageSeconds))
+
+            if qLower == "" then
+                local legB = (acc.baits and acc.baits.Legendary) or 0
+                local fStr = formatCountMap(acc.storedFruits, 3)
+                local bpStr = formatCountMap(acc.backpackFruits, 2)
+                local fruitSummary = (fStr ~= "None" and fStr or "")
+                if bpStr ~= "None" then
+                    fruitSummary = (fruitSummary ~= "" and (fruitSummary .. " | BP: " .. bpStr) or ("BP: " .. bpStr))
+                end
+                if fruitSummary == "" then fruitSummary = "No fruits" end
+                table.insert(stockLines, string.format("[%s] %s -> LegBait:%d | %s", locTag, acc.username, legB, fruitSummary))
+            else
+                local matches = {}
+                if type(acc.inventory) == "table" then
+                    for itemKey, itemCnt in pairs(acc.inventory) do
+                        if string.find(string.lower(itemKey), qLower, 1, true) then
+                            table.insert(matches, string.format("%dx %s", itemCnt, itemKey))
+                        end
+                    end
+                end
+                if type(acc.backpackFruits) == "table" then
+                    for itemKey, itemCnt in pairs(acc.backpackFruits) do
+                        if string.find(string.lower(itemKey), qLower, 1, true) then
+                            table.insert(matches, string.format("%dx %s (Unstored)", itemCnt, itemKey))
+                        end
+                    end
+                end
+                if #matches > 0 then
+                    table.sort(matches)
+                    local psHint = (acc.psCode and acc.psCode ~= "") and (" [PS:" .. acc.psCode .. "]") or ""
+                    table.insert(stockLines, string.format("[%s]%s %s: %s", locTag, psHint, acc.username, table.concat(matches, ", ")))
+                end
+            end
+        end
+
+        if #stockLines == 0 then
+            SourcingResultsPara:SetDesc(qLower == "" and "No script accounts detected yet." or ("No account holds items matching '" .. sourcingSearchQuery .. "'."))
+        else
+            SourcingResultsPara:SetDesc(table.concat(stockLines, "\n"))
+        end
+
+        -- Update Selected Account Inspector
+        local targetAcc = cachedAccountByName[string.lower(selectedAccountName or "")] or accounts[1]
+        if targetAcc then
+            selectedAccountName = targetAcc.username
+            local statusStr = targetAcc.isSelf and "ONLINE (You - Current Instance)"
+                or (targetAcc.inCurrentServer and (targetAcc.isScriptUser and "IN YOUR SERVER (Fishman Script User)" or "IN YOUR SERVER (Server Player)"))
+                or (targetAcc.isOnline and ("ONLINE in " .. tostring(targetAcc.seaName)))
+                or ("OFFLINE (Last synced " .. formatAgeShort(targetAcc.ageSeconds) .. ")")
+
+            local psText = (targetAcc.psCode and targetAcc.psCode ~= "") and targetAcc.psCode or "Public / Unknown"
+            local baits = targetAcc.baits or { Legendary = 0, Rare = 0, Common = 0 }
+
+            AccountInspectorPara:SetDesc(string.format(
+                "Account: %s (@%s)%s\nStatus: %s\nLocation: %s  |  PS Code: %s\nPeli: %s  |  Title: %s\nBaits -> Leg: %d/300  |  Rare: %d/300  |  Common: %d/300\nBackpack (Unstored): %s\nStored Fruits: %s\nChests & Gear: %s\nLegendary Fish (%d): %s",
+                tostring(targetAcc.displayName or targetAcc.username),
+                tostring(targetAcc.username),
+                targetAcc.hasPrestigeBag and " [2x Prestige Bag]" or "",
+                statusStr,
+                tostring(targetAcc.seaName or "Unknown"),
+                psText,
+                tostring(targetAcc.peli or 0),
+                (targetAcc.equippedTitle and targetAcc.equippedTitle ~= "") and targetAcc.equippedTitle or "None",
+                baits.Legendary or 0, baits.Rare or 0, baits.Common or 0,
+                formatCountMap(targetAcc.backpackFruits, 8),
+                formatCountMap(targetAcc.storedFruits, 12),
+                formatCountMap(targetAcc.trackedItems, 8),
+                tonumber(targetAcc.totalLegendaryFish) or 0,
+                formatCountMap(targetAcc.legendaryFish, 7)
+            ))
+        end
+    end
+
+    getgenv().FishmanState.Tabs.Sourcing:AddButton({
+        Title = "🤝 Send Trade Invite to Selected Account",
+        Description = "Sends a direct Trade Hub invite to the selected player if in your server.",
+        Callback = function()
+            local targetPlr = selectedAccountName and Players:FindFirstChild(selectedAccountName)
+            if not targetPlr or targetPlr == LocalPlayer then
+                getgenv().FishmanState.Fluent:Notify({
+                    Title = "Trade Invite",
+                    Content = tostring(selectedAccountName or "Target") .. " is not in your current server!",
+                    Duration = 3
+                })
+                return
+            end
+            local ok, err = pcall(function()
+                local events = ReplicatedStorage:WaitForChild("Events", 5)
+                local tradeRemote = events and events:WaitForChild("trade", 5)
+                if not tradeRemote then error("Trade remote not available in this place") end
+                tradeRemote:InvokeServer({
+                    invite = true,
+                    invitedPlayer = targetPlr.Name
+                })
+            end)
+            if ok then
+                getgenv().FishmanState.Fluent:Notify({
+                    Title = "Trade Sent",
+                    Content = "Sent trade request to " .. targetPlr.Name .. "!",
+                    Duration = 3
+                })
+            else
+                getgenv().FishmanState.Fluent:Notify({
+                    Title = "Trade Error",
+                    Content = "Could not send trade (make sure both accounts are in Trade Hub).",
+                    Duration = 4
+                })
+                warn("[Sourcing] Trade invite error: " .. tostring(err))
+            end
+        end
+    })
+
+    getgenv().FishmanState.Tabs.Sourcing:AddButton({
+        Title = "🚶 Move Next to Selected Player",
+        Description = "Flies right next to the selected account in your current server for quick trading.",
+        Callback = function()
+            if isLobby then
+                getgenv().FishmanState.Fluent:Notify({ Title = "Error", Content = "Cannot move in Lobby!", Duration = 3 })
+                return
+            end
+            local targetPlr = selectedAccountName and Players:FindFirstChild(selectedAccountName)
+            local targetRoot = targetPlr and targetPlr.Character and targetPlr.Character:FindFirstChild("HumanoidRootPart")
+            if not targetRoot then
+                getgenv().FishmanState.Fluent:Notify({
+                    Title = "Move To Player",
+                    Content = tostring(selectedAccountName or "Player") .. " is not loaded in this server!",
+                    Duration = 3
+                })
+                return
+            end
+            task.spawn(function()
+                local dest = targetRoot.Position + Vector3.new(3, 0, 3)
+                getgenv().FishmanState.Fluent:Notify({
+                    Title = "Moving to " .. targetPlr.Name,
+                    Content = "Traveling within trade range...",
+                    Duration = 3
+                })
+                if getgenv().FishmanState.Model and getgenv().FishmanState.Model.MoveToFishingSpot then
+                    getgenv().FishmanState.Model.MoveToFishingSpot(dest)
+                end
+            end)
+        end
+    })
+
+    getgenv().FishmanState.Tabs.Sourcing:AddButton({
+        Title = "🌐 Warp to Selected Account's PS Code",
+        Description = "Copies the selected script account's PS Code & Sea and teleports to join them.",
+        Callback = function()
+            local acc = cachedAccountByName[string.lower(selectedAccountName or "")]
+            if not acc or not acc.psCode or acc.psCode == "" then
+                getgenv().FishmanState.Fluent:Notify({
+                    Title = "No PS Code",
+                    Content = "Selected account has no saved PS Code.",
+                    Duration = 3
+                })
+                return
+            end
+            local dest = "tradeHub"
+            if acc.seaName == "Second Sea" then dest = "Second Sea"
+            elseif acc.seaName == "First Sea" then dest = "First Sea"
+            elseif acc.seaName == "Lobby" then dest = "Lobby" end
+
+            GlobalMem.FishmanPSCode = acc.psCode
+            GlobalMem.FishmanDestination = dest
+            GlobalMem.FishmanAutoTeleport = true
+            GlobalMem.FishmanAutoRouteLobby = false
+            recordPSCodeToHistory(acc.psCode)
+            getgenv().FishmanState.SaveConfig()
+
+            if getgenv().FishmanState.Fluent.Options.Input then getgenv().FishmanState.Fluent.Options.Input:SetValue(acc.psCode, true) end
+            if getgenv().FishmanState.Fluent.Options.Dropdown then getgenv().FishmanState.Fluent.Options.Dropdown:SetValue(dest) end
+
+            ExecuteTeleport(dest, acc.psCode)
+        end
+    })
+
+    getgenv().FishmanState.Tabs.Sourcing:AddToggle("T_AutoAcceptScriptTrades", {
+        Title = "✅ Auto-Accept Trades from Script Accounts",
+        Description = "Automatically accepts incoming trade invites sent by your verified Fishman script accounts.",
+        Default = false,
+        Callback = function(Value)
+            autoAcceptScriptTrades = Value
+        end
+    })
+
+    getgenv().FishmanState.Tabs.Sourcing:AddToggle("T_ScriptPlayerESP", {
+        Title = "👁️ Script Players ESP (Show Stock Overhead)",
+        Description = "Highlights Fishman script users in your server with their live Bait & Fruit counts.",
+        Default = false,
+        Callback = function(Value)
+            scriptPlayerESPEnabled = Value
+            if not Value then
+                for _, plr in ipairs(Players:GetPlayers()) do
+                    if plr.Character then
+                        local hl = plr.Character:FindFirstChild("FishmanScriptESP_HL")
+                        if hl then hl:Destroy() end
+                        local hrp = plr.Character:FindFirstChild("HumanoidRootPart")
+                        local bg = hrp and hrp:FindFirstChild("FishmanScriptESP_Tag")
+                        if bg then bg:Destroy() end
+                    end
+                end
+            end
+        end
+    })
+
+    getgenv().FishmanState.Tabs.Sourcing:AddToggle("T_ScanAllServerPlayers", {
+        Title = "🔎 Also Scan Non-Script Players in Server",
+        Description = "Includes other players in your current server if their Stats/TradingSign are visible.",
+        Default = false,
+        Callback = function(Value)
+            includeAllServerPlayers = Value
+            pcall(refreshSourcingUI)
+        end
+    })
+
+    getgenv().FishmanState.Tabs.Sourcing:AddInput("I_TagScriptUser", {
+        Title = "Tag Teammate / Alt",
+        Default = "",
+        Placeholder = "Enter Roblox Username...",
+        Numeric = false,
+        Finished = false,
+        Callback = function(Value)
+            tagUsernameInput = tostring(Value or ""):gsub("^%s*(.-)%s*$", "%1")
+        end
+    })
+
+    getgenv().FishmanState.Tabs.Sourcing:AddButton({
+        Title = "➕ Register Username as Script Account",
+        Callback = function()
+            local target = (tagUsernameInput ~= "" and tagUsernameInput) or selectedAccountName
+            if target and target ~= "" and getgenv().FishmanState.TagScriptAccount then
+                getgenv().FishmanState.TagScriptAccount(target)
+                getgenv().FishmanState.Fluent:Notify({
+                    Title = "Registered Script User",
+                    Content = target .. " marked as a Fishman script account!",
+                    Duration = 3
+                })
+                pcall(refreshSourcingUI)
+            end
+        end
+    })
+
+    getgenv().FishmanState.Tabs.Sourcing:AddButton({
+        Title = "🔄 Refresh Fleet Inventories Now",
+        Callback = function()
+            if getgenv().FishmanState.BroadcastFleetSnapshot then
+                getgenv().FishmanState.BroadcastFleetSnapshot(true)
+            end
+            pcall(refreshSourcingUI)
+            getgenv().FishmanState.Fluent:Notify({ Title = "Sourcing Refreshed", Content = "Updated all script player inventories.", Duration = 2 })
+        end
+    })
+
+    -- Background Sourcing UI Updater, Script-Player ESP, and Auto-Accept Watcher
+    task.spawn(function()
+        while getgenv().FishmanSession == mySession and getgenv().FishmanState._running do
+            pcall(refreshSourcingUI)
+
+            -- Update Script-Player Overhead ESP
+            if scriptPlayerESPEnabled then
+                pcall(function()
+                    for _, plr in ipairs(Players:GetPlayers()) do
+                        if plr ~= LocalPlayer and plr.Character then
+                            local acc = cachedAccountByName[string.lower(plr.Name)]
+                            local isScript = acc and acc.isScriptUser
+                            local hrp = plr.Character:FindFirstChild("HumanoidRootPart")
+                            if isScript and hrp then
+                                local hl = plr.Character:FindFirstChild("FishmanScriptESP_HL")
+                                if not hl then
+                                    hl = Instance.new("Highlight")
+                                    hl.Name = "FishmanScriptESP_HL"
+                                    hl.FillColor = Color3.fromRGB(72, 219, 132)
+                                    hl.OutlineColor = Color3.fromRGB(255, 255, 255)
+                                    hl.FillTransparency = 0.45
+                                    hl.Parent = plr.Character
+                                end
+                                local tag = hrp:FindFirstChild("FishmanScriptESP_Tag")
+                                if not tag then
+                                    tag = Instance.new("BillboardGui")
+                                    tag.Name = "FishmanScriptESP_Tag"
+                                    tag.AlwaysOnTop = true
+                                    tag.Size = UDim2.new(0, 200, 0, 44)
+                                    tag.StudsOffset = Vector3.new(0, 4.5, 0)
+                                    local lbl = Instance.new("TextLabel")
+                                    lbl.Name = "Info"
+                                    lbl.Size = UDim2.new(1, 0, 1, 0)
+                                    lbl.BackgroundTransparency = 1
+                                    lbl.TextColor3 = Color3.fromRGB(72, 219, 132)
+                                    lbl.TextStrokeTransparency = 0
+                                    lbl.Font = THEME.FontMain
+                                    lbl.TextSize = 12
+                                    lbl.Parent = tag
+                                    tag.Parent = hrp
+                                end
+                                local infoLbl = tag:FindFirstChild("Info")
+                                if infoLbl then
+                                    local legB = (acc.baits and acc.baits.Legendary) or 0
+                                    local fCount = 0
+                                    if type(acc.storedFruits) == "table" then
+                                        for _, c in pairs(acc.storedFruits) do fCount += (tonumber(c) or 0) end
+                                    end
+                                    infoLbl.Text = string.format("[FISHMAN] %s\nLeg Bait: %d | Fruits: %d", plr.Name, legB, fCount)
+                                end
+                            else
+                                local hl = plr.Character:FindFirstChild("FishmanScriptESP_HL")
+                                if hl then hl:Destroy() end
+                                local bg = hrp and hrp:FindFirstChild("FishmanScriptESP_Tag")
+                                if bg then bg:Destroy() end
+                            end
+                        end
+                    end
+                end)
+            end
+
+            -- Auto-accept incoming Trade Hub requests from verified Fishman script accounts
+            if autoAcceptScriptTrades then
+                pcall(function()
+                    local pGui = LocalPlayer:FindFirstChild("PlayerGui")
+                    local tradeMenu = pGui and pGui:FindFirstChild("TradeMenu")
+                    local pendingList = tradeMenu
+                        and tradeMenu:FindFirstChild("Main")
+                        and tradeMenu.Main:FindFirstChild("Menu")
+                        and tradeMenu.Main.Menu:FindFirstChild("PendingTrades")
+                        and tradeMenu.Main.Menu.PendingTrades:FindFirstChild("List")
+                    if pendingList then
+                        local events = ReplicatedStorage:FindFirstChild("Events")
+                        local tradeRemote = events and events:FindFirstChild("trade")
+                        if tradeRemote then
+                            for _, reqFrame in ipairs(pendingList:GetChildren()) do
+                                if reqFrame:IsA("GuiObject") then
+                                    local senderPlr = Players:FindFirstChild(reqFrame.Name)
+                                    if senderPlr and getgenv().FishmanState.IsKnownScriptPlayer and getgenv().FishmanState.IsKnownScriptPlayer(senderPlr.Name) then
+                                        tradeRemote:InvokeServer({
+                                            tradeFeedback = true,
+                                            accept = true,
+                                            tradePlayer = senderPlr
+                                        })
+                                        if getgenv().FishmanState.Fluent then
+                                            getgenv().FishmanState.Fluent:Notify({
+                                                Title = "Auto-Accepted Trade",
+                                                Content = "Accepted trade from script account: " .. senderPlr.Name,
+                                                Duration = 3
+                                            })
+                                        end
+                                        task.wait(0.5)
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end)
+            end
+
+            task.wait(2)
+        end
+    end)
+end
 
 -- ======================================================================
 -- ⚙️ SETTINGS TAB UI

@@ -2684,6 +2684,17 @@ getgenv().FishmanState.ShutdownEverything = function()
     end
     lastCharacter = nil
     table.clear(noclipCache)
+    pcall(function()
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if plr.Character then
+                local hl = plr.Character:FindFirstChild("FishmanScriptESP_HL")
+                if hl then hl:Destroy() end
+                local hrp = plr.Character:FindFirstChild("HumanoidRootPart")
+                local tag = hrp and hrp:FindFirstChild("FishmanScriptESP_Tag")
+                if tag then tag:Destroy() end
+            end
+        end
+    end)
     if getgenv().DSC_SoundCache then getgenv().DSC_SoundCache = nil end
     if getgenv().StopAutofarm then
         pcall(getgenv().StopAutofarm)
