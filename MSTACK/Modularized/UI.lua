@@ -21,6 +21,63 @@ local mySession = getgenv().FishmanSession or 0
 local Fluent = { Options = {} }
 getgenv().FishmanState.Fluent = Fluent
 
+local focusedCustomBoxCount = 0
+local function isAnyTextBoxFocused()
+    if focusedCustomBoxCount > 0 then
+        return true
+    end
+    local ok, box = pcall(function()
+        return UserInputService:GetFocusedTextBox()
+    end)
+    return ok and box ~= nil
+end
+
+local function escapeRichText(str)
+    local s = tostring(str or "")
+    s = s:gsub("&", "&amp;")
+    s = s:gsub("<", "&lt;")
+    s = s:gsub(">", "&gt;")
+    return s
+end
+
+local function loadExternalGitScript(relPath, chunkName)
+    local gitRef = getgenv().FishmanGitRef or "refs/heads/main"
+    local url = "https://raw.githubusercontent.com/KENZAKI-arch/FISHMAN23/" .. gitRef .. "/" .. relPath .. "?t=" .. tostring(tick())
+    local fetchOk, src = pcall(function()
+        return game:HttpGet(url)
+    end)
+    if (not fetchOk or type(src) ~= "string" or #src == 0 or src:match("^404:")) and gitRef ~= "refs/heads/main" then
+        local fallbackUrl = "https://raw.githubusercontent.com/KENZAKI-arch/FISHMAN23/refs/heads/main/" .. relPath .. "?t=" .. tostring(tick())
+        fetchOk, src = pcall(function()
+            return game:HttpGet(fallbackUrl)
+        end)
+    end
+    if not fetchOk or type(src) ~= "string" or #src == 0 or src:match("^404:") then
+        warn("[Fishman UI] Failed to download " .. tostring(relPath) .. ": " .. tostring(src))
+        if Fluent.Notify then
+            Fluent:Notify({ Title = "Download Error", Content = "Failed to fetch " .. tostring(chunkName or relPath), Duration = 4 })
+        end
+        return false
+    end
+    local chunk, compErr = loadstring(src, "@" .. tostring(chunkName or relPath))
+    if not chunk then
+        warn("[Fishman UI] Compile error in " .. tostring(relPath) .. ": " .. tostring(compErr))
+        if Fluent.Notify then
+            Fluent:Notify({ Title = "Script Error", Content = "Compile error in " .. tostring(chunkName or relPath), Duration = 4 })
+        end
+        return false
+    end
+    local runOk, runErr = pcall(chunk)
+    if not runOk then
+        warn("[Fishman UI] Runtime error in " .. tostring(relPath) .. ": " .. tostring(runErr))
+        if Fluent.Notify then
+            Fluent:Notify({ Title = "Runtime Error", Content = tostring(chunkName or relPath) .. " failed to initialize.", Duration = 4 })
+        end
+        return false
+    end
+    return true
+end
+
 local THEME = {
     Bg        = Color3.fromRGB(16, 18, 24),
     Surface   = Color3.fromRGB(22, 25, 33),
@@ -92,7 +149,7 @@ function Fluent:Notify(options)
     txt.AutomaticSize = Enum.AutomaticSize.Y
     txt.BackgroundTransparency = 1
     txt.RichText = true
-    txt.Text = string.format("<b>%s</b>\n<font color=\"rgb(175,184,200)\">%s</font>", tostring(options.Title or ""), tostring(options.Content or ""))
+    txt.Text = string.format("<b>%s</b>\n<font color=\"rgb(175,184,200)\">%s</font>", escapeRichText(options.Title or ""), escapeRichText(options.Content or ""))
     txt.TextColor3 = THEME.Text
     txt.TextXAlignment = Enum.TextXAlignment.Left
     txt.TextYAlignment = Enum.TextYAlignment.Top
@@ -254,7 +311,7 @@ function Fluent:CreateWindow(options)
     titleLabel.Position = UDim2.new(0, 10, 0, 0)
     titleLabel.BackgroundTransparency = 1
     titleLabel.RichText = true
-    titleLabel.Text = string.format("<b>%s</b>  <font color=\"rgb(135,145,165)\">|  %s</font>", tostring(options.Title or "Hub"), tostring(options.SubTitle or ""))
+    titleLabel.Text = string.format("<b>%s</b>  <font color=\"rgb(135,145,165)\">|  %s</font>", escapeRichText(options.Title or "Hub"), escapeRichText(options.SubTitle or ""))
     titleLabel.TextColor3 = THEME.Text
     titleLabel.TextXAlignment = Enum.TextXAlignment.Left
     titleLabel.TextTruncate = Enum.TextTruncate.AtEnd
@@ -317,7 +374,7 @@ function Fluent:CreateWindow(options)
 
     if options.MinimizeKey then
         getgenv().FishmanState.addConn(UserInputService.InputBegan:Connect(function(input, processed)
-            if not processed and input.KeyCode == options.MinimizeKey then
+            if not processed and not isAnyTextBoxFocused() and input.KeyCode == options.MinimizeKey then
                 toggleMinimize()
             end
         end))
@@ -331,6 +388,13 @@ function Fluent:CreateWindow(options)
     local function attachWindowDrag(guiObj)
         guiObj.InputBegan:Connect(function(input)
             if not activeDragUpdate and not resizingWindow and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
+                -- Do not hijack scrollbar interactions on ScrollingFrames
+                if guiObj:IsA("ScrollingFrame") and guiObj.CanvasSize.Y.Offset > guiObj.AbsoluteSize.Y then
+                    local relX = input.Position.X - guiObj.AbsolutePosition.X
+                    if relX >= (guiObj.AbsoluteSize.X - 10) then
+                        return
+                    end
+                end
                 draggingWindow = true
                 dragStart = input.Position
                 startPos = mainFrame.Position
@@ -601,11 +665,12 @@ function Fluent:CreateWindow(options)
             btn.Parent = contentScroll
 
             local FakeToggle = { Value = tArgs.Default or false }
+            local safeTitle = escapeRichText(tArgs.Title)
             local function update(silent)
                 if FakeToggle.Value then
-                    btn.Text = string.format("  <font color=\"rgb(72,219,132)\"><b>[ON]</b></font>  %s", tArgs.Title)
+                    btn.Text = string.format("  <font color=\"rgb(72,219,132)\"><b>[ON]</b></font>  %s", safeTitle)
                 else
-                    btn.Text = string.format("  <font color=\"rgb(235,95,105)\"><b>[OFF]</b></font> %s", tArgs.Title)
+                    btn.Text = string.format("  <font color=\"rgb(235,95,105)\"><b>[OFF]</b></font> %s", safeTitle)
                 end
                 btn.TextColor3 = THEME.Text
                 if not silent and tArgs.Callback then task.spawn(tArgs.Callback, FakeToggle.Value) end
