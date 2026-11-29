@@ -2738,24 +2738,17 @@ end)
 getgenv().FishmanState.trackedItems = {
     "Mythical Fruit Chest",
     "Legendary Fruit Chest",
-    "Prestige Fruitbag",
-    "Fruit Bag",
-    "Dark Root",
-    "SP Reset Essence",
-    "World Scroll",
-    "Hoverboard",
-    "Merchants Banana Rod",
-    "Lovestruck Rod",
-    "Devil Fruit Rod",
-    "Angler Rod",
-    "Jack-O'Rod"
+    "Rare Fruit Chest"
 }
 
 local function matchSpecialFruit(tool, fruitList)
     if not tool:IsA("Tool") or type(fruitList) ~= "table" then return nil end
     local toolName = string.lower(tool.Name)
+    if string.find(toolName, "blueprint", 1, true) or string.find(toolName, "rod", 1, true) or string.find(toolName, "bag", 1, true) then
+        return nil
+    end
     for _, fruitName in ipairs(fruitList) do
-        if string.find(toolName, string.lower(fruitName)) then
+        if string.find(toolName, string.lower(fruitName), 1, true) then
             if tool:GetAttribute("Category") == "Special" then
                 return fruitName
             end
@@ -2771,6 +2764,7 @@ end
 
 local function matchTrackedItem(nameLower, itemList)
     if type(nameLower) ~= "string" or type(itemList) ~= "table" then return nil end
+    if string.find(nameLower, "blueprint", 1, true) then return nil end
     for _, itemName in ipairs(itemList) do
         if string.find(nameLower, string.lower(itemName), 1, true) then
             return itemName
@@ -2854,6 +2848,7 @@ local function scanBackpackFruits(fruitList, itemList)
 end
 
 local function isStoredFruitKey(itemKeyLower, fruitLower)
+    if string.find(itemKeyLower, "blueprint", 1, true) then return false end
     if itemKeyLower == fruitLower then return true end
     if itemKeyLower == (fruitLower .. "-" .. fruitLower) then return true end
     if string.find(itemKeyLower, "^" .. fruitLower .. "%-" .. fruitLower .. "%s") then return true end
@@ -3233,23 +3228,25 @@ local function extractStructuredInventory(rawInv, bpToolsMap)
     for itemKey, itemVal in pairs(rawInv) do
         local count = (type(itemVal) == "number" and itemVal) or (itemVal == true and 1) or tonumber(itemVal) or 0
         if count > 0 and type(itemKey) == "string" then
-            cleanInv[itemKey] = count
             local keyLower = string.lower(itemKey)
+            if not string.find(keyLower, "blueprint", 1, true) then
+                cleanInv[itemKey] = count
 
-            local matchedFruit = false
-            for _, fName in ipairs(fruitList) do
-                if isStoredFruitKey(keyLower, string.lower(fName)) then
-                    storedFruits[itemKey] = count
-                    matchedFruit = true
-                    break
-                end
-            end
-
-            if not matchedFruit then
-                for _, tName in ipairs(itemList) do
-                    if string.find(keyLower, string.lower(tName), 1, true) then
-                        trackedFound[itemKey] = count
+                local matchedFruit = false
+                for _, fName in ipairs(fruitList) do
+                    if isStoredFruitKey(keyLower, string.lower(fName)) then
+                        storedFruits[itemKey] = count
+                        matchedFruit = true
                         break
+                    end
+                end
+
+                if not matchedFruit then
+                    for _, tName in ipairs(itemList) do
+                        if string.find(keyLower, string.lower(tName), 1, true) then
+                            trackedFound[itemKey] = count
+                            break
+                        end
                     end
                 end
             end

@@ -3055,7 +3055,7 @@ do
     local scriptPlayerESPEnabled = false
 
     local FleetOverviewPara = getgenv().FishmanState.Tabs.Sourcing:AddParagraph({
-        Title = "📡 Script Fleet & Server Summary",
+        Title = "📡 Overall Stock & Fleet Summary",
         Content = "Scanning for Fishman script accounts..."
     })
 
@@ -3126,6 +3126,56 @@ do
         return math.floor(secs / 3600) .. "h ago"
     end
 
+    local function isCleanFruitEntry(itemName)
+        local low = string.lower(tostring(itemName or ""))
+        if low == "" or string.find(low, "blueprint", 1, true) or string.find(low, "rod", 1, true) or string.find(low, "bag", 1, true) or string.find(low, "chest", 1, true) or string.find(low, "hoverboard", 1, true) or string.find(low, "scroll", 1, true) or string.find(low, "essence", 1, true) or string.find(low, "root", 1, true) then
+            return false
+        end
+        return true
+    end
+
+    local function isCleanChestEntry(itemName)
+        local low = string.lower(tostring(itemName or ""))
+        if low == "" or string.find(low, "blueprint", 1, true) then
+            return false
+        end
+        return string.find(low, "chest", 1, true) ~= nil
+    end
+
+    local function getAccountCleanFruitsAndChests(acc)
+        local fruitsMap = {}
+        local chestsMap = {}
+        if type(acc.storedFruits) == "table" then
+            for k, v in pairs(acc.storedFruits) do
+                local n = tonumber(v) or 0
+                if n > 0 and isCleanFruitEntry(k) then
+                    fruitsMap[k] = (fruitsMap[k] or 0) + n
+                end
+            end
+        end
+        if type(acc.backpackFruits) == "table" then
+            for k, v in pairs(acc.backpackFruits) do
+                local n = tonumber(v) or 0
+                if n > 0 then
+                    if isCleanChestEntry(k) then
+                        chestsMap[k] = (chestsMap[k] or 0) + n
+                    elseif isCleanFruitEntry(k) then
+                        fruitsMap[k] = (fruitsMap[k] or 0) + n
+                    end
+                end
+            end
+        end
+        if type(acc.trackedItems) == "table" then
+            for k, v in pairs(acc.trackedItems) do
+                local n = tonumber(v) or 0
+                if n > 0 and isCleanChestEntry(k) then
+                    chestsMap[k] = (chestsMap[k] or 0) + n
+                end
+            end
+        end
+        return fruitsMap, chestsMap
+    end
+
     local lastDropdownSig = ""
     local function refreshSourcingUI()
         if not getgenv().FishmanState.GetSourcingAccounts then return end
@@ -3137,6 +3187,7 @@ do
         local onlineOtherServerCount = 0
         local offlineCachedCount = 0
         local totalLegBait = 0
+        local totalLegFish = 0
         local totalFruits = 0
         local totalChests = 0
 
@@ -3162,21 +3213,15 @@ do
                 offlineCachedCount += 1
             end
 
-            if acc.isScriptUser then
-                totalLegBait += (acc.baits and acc.baits.Legendary) or 0
-                if type(acc.storedFruits) == "table" then
-                    for _, c in pairs(acc.storedFruits) do totalFruits += (tonumber(c) or 0) end
-                end
-                if type(acc.backpackFruits) == "table" then
-                    for _, c in pairs(acc.backpackFruits) do totalFruits += (tonumber(c) or 0) end
-                end
-                if type(acc.trackedItems) == "table" then
-                    for k, c in pairs(acc.trackedItems) do
-                        if string.find(string.lower(k), "chest", 1, true) then
-                            totalChests += (tonumber(c) or 0)
-                        end
-                    end
-                end
+            local accFruits, accChests = getAccountCleanFruitsAndChests(acc)
+            acc._cleanFruits = accFruits
+            acc._cleanChests = accChests
+
+            if acc.isScriptUser or includeAllServerPlayers then
+                totalLegBait += (acc.baits and tonumber(acc.baits.Legendary)) or 0
+                totalLegFish += tonumber(acc.totalLegendaryFish) or 0
+                for _, c in pairs(accFruits) do totalFruits += (tonumber(c) or 0) end
+                for _, c in pairs(accChests) do totalChests += (tonumber(c) or 0) end
             end
 
             local label = badge .. " " .. acc.username
@@ -3191,12 +3236,12 @@ do
         end
 
         FleetOverviewPara:SetDesc(string.format(
-            "Script Users in Server: %d  |  Online Elsewhere: %d  |  Saved: %d\nFleet Totals -> Leg Bait: %d  |  Fruits: %d  |  Chests: %d",
+            "Script Users in Server: %d  |  Online Elsewhere: %d  |  Saved: %d\nOverall Stock -> Leg Baits: %d  |  Leg Fishes: %d  |  Fruits: %d  |  Chests: %d",
             inServerScriptCount, onlineOtherServerCount, offlineCachedCount,
-            totalLegBait, totalFruits, totalChests
+            totalLegBait, totalLegFish, totalFruits, totalChests
         ))
 
-        -- Update Search / Stock Leaderboard
+        -- Update Search / Stock Leaderboard (strictly Leg Bait, Chests, & Fruits — zero Blueprints)
         local qLower = string.lower(sourcingSearchQuery)
         local stockLines = {}
         for _, acc in ipairs(accounts) do
@@ -3206,28 +3251,42 @@ do
                 or ("OFFLINE " .. formatAgeShort(acc.ageSeconds))
 
             if qLower == "" then
-                local legB = (acc.baits and acc.baits.Legendary) or 0
-                local fStr = formatCountMap(acc.storedFruits, 3)
-                local bpStr = formatCountMap(acc.backpackFruits, 2)
-                local fruitSummary = (fStr ~= "None" and fStr or "")
-                if bpStr ~= "None" then
-                    fruitSummary = (fruitSummary ~= "" and (fruitSummary .. " | BP: " .. bpStr) or ("BP: " .. bpStr))
+                local legB = (acc.baits and tonumber(acc.baits.Legendary)) or 0
+                local legF = tonumber(acc.totalLegendaryFish) or 0
+                local fStr = formatCountMap(acc._cleanFruits, 5)
+                local cStr = formatCountMap(acc._cleanChests, 3)
+
+                local segments = { string.format("LegBait:%d", legB) }
+                if legF > 0 then
+                    table.insert(segments, string.format("LegFish:%d", legF))
                 end
-                if fruitSummary == "" then fruitSummary = "No fruits" end
-                table.insert(stockLines, string.format("[%s] %s -> LegBait:%d | %s", locTag, acc.username, legB, fruitSummary))
+                if cStr ~= "None" then
+                    table.insert(segments, "Chests: " .. cStr)
+                end
+                table.insert(segments, "Fruits: " .. fStr)
+
+                table.insert(stockLines, string.format("[%s] %s -> %s", locTag, acc.username, table.concat(segments, " | ")))
             else
                 local matches = {}
                 if type(acc.inventory) == "table" then
                     for itemKey, itemCnt in pairs(acc.inventory) do
-                        if string.find(string.lower(itemKey), qLower, 1, true) then
+                        local lowK = string.lower(itemKey)
+                        if not string.find(lowK, "blueprint", 1, true) and string.find(lowK, qLower, 1, true) then
                             table.insert(matches, string.format("%dx %s", itemCnt, itemKey))
                         end
                     end
                 end
-                if type(acc.backpackFruits) == "table" then
-                    for itemKey, itemCnt in pairs(acc.backpackFruits) do
-                        if string.find(string.lower(itemKey), qLower, 1, true) then
-                            table.insert(matches, string.format("%dx %s (Unstored)", itemCnt, itemKey))
+                if type(acc._cleanFruits) == "table" then
+                    for itemKey, itemCnt in pairs(acc._cleanFruits) do
+                        if (not acc.inventory or not acc.inventory[itemKey]) and string.find(string.lower(itemKey), qLower, 1, true) then
+                            table.insert(matches, string.format("%dx %s", itemCnt, itemKey))
+                        end
+                    end
+                end
+                if type(acc._cleanChests) == "table" then
+                    for itemKey, itemCnt in pairs(acc._cleanChests) do
+                        if (not acc.inventory or not acc.inventory[itemKey]) and string.find(string.lower(itemKey), qLower, 1, true) then
+                            table.insert(matches, string.format("%dx %s", itemCnt, itemKey))
                         end
                     end
                 end
@@ -3242,6 +3301,9 @@ do
         if #stockLines == 0 then
             SourcingResultsPara:SetDesc(qLower == "" and "No script accounts detected yet." or ("No account holds items matching '" .. sourcingSearchQuery .. "'."))
         else
+            if qLower == "" then
+                table.insert(stockLines, string.format("OVERALL TOTAL -> Leg Baits: %d | Leg Fishes: %d | Fruits: %d | Chests: %d", totalLegBait, totalLegFish, totalFruits, totalChests))
+            end
             SourcingResultsPara:SetDesc(table.concat(stockLines, "\n"))
         end
 
@@ -3258,7 +3320,7 @@ do
             local baits = targetAcc.baits or { Legendary = 0, Rare = 0, Common = 0 }
 
             AccountInspectorPara:SetDesc(string.format(
-                "Account: %s (@%s)%s\nStatus: %s\nLocation: %s  |  PS Code: %s\nPeli: %s  |  Title: %s\nBaits -> Leg: %d/300  |  Rare: %d/300  |  Common: %d/300\nBackpack (Unstored): %s\nStored Fruits: %s\nChests & Gear: %s\nLegendary Fish (%d): %s",
+                "Account: %s (@%s)%s\nStatus: %s\nLocation: %s  |  PS Code: %s\nPeli: %s  |  Title: %s\nBaits -> Leg: %d/300  |  Rare: %d/300  |  Common: %d/300\nFruits: %s\nFruit Chests: %s\nLegendary Fish (%d): %s",
                 tostring(targetAcc.displayName or targetAcc.username),
                 tostring(targetAcc.username),
                 targetAcc.hasPrestigeBag and " [2x Prestige Bag]" or "",
@@ -3268,9 +3330,8 @@ do
                 tostring(targetAcc.peli or 0),
                 (targetAcc.equippedTitle and targetAcc.equippedTitle ~= "") and targetAcc.equippedTitle or "None",
                 baits.Legendary or 0, baits.Rare or 0, baits.Common or 0,
-                formatCountMap(targetAcc.backpackFruits, 8),
-                formatCountMap(targetAcc.storedFruits, 12),
-                formatCountMap(targetAcc.trackedItems, 8),
+                formatCountMap(targetAcc._cleanFruits, 12),
+                formatCountMap(targetAcc._cleanChests, 6),
                 tonumber(targetAcc.totalLegendaryFish) or 0,
                 formatCountMap(targetAcc.legendaryFish, 7)
             ))
