@@ -13,14 +13,19 @@ if env.Fishman_DestroyUI then
     pcall(env.Fishman_DestroyUI)
 end
 pcall(function()
-    for _, v in pairs(game:GetService("CoreGui"):GetChildren()) do
-        if v.Name == "FishmanHubCustom" then v:Destroy() end
+    for _, v in ipairs(game:GetService("CoreGui"):GetChildren()) do
+        if v.Name == "FishmanHubCustom" or v.Name == "FishmanNotify" then
+            v:Destroy()
+        end
     end
-    if game.Players.LocalPlayer then
-        local pGui = game.Players.LocalPlayer:FindFirstChild("PlayerGui")
+    local lp = game:GetService("Players").LocalPlayer
+    if lp then
+        local pGui = lp:FindFirstChild("PlayerGui")
         if pGui then
-            for _, v in pairs(pGui:GetChildren()) do
-                if v.Name == "FishmanHubCustom" then v:Destroy() end
+            for _, v in ipairs(pGui:GetChildren()) do
+                if v.Name == "FishmanHubCustom" or v.Name == "FishmanNotify" then
+                    v:Destroy()
+                end
             end
         end
     end
@@ -34,9 +39,12 @@ if getgenv().FishmanState and getgenv().FishmanState.disconnectAll then
 end
 
 getgenv().FishmanState._running = true
+getgenv().FishmanState._isEmergencyPaused = false
+getgenv().FishmanState._potatoGraphicsActive = false
 getgenv().FishmanState._connections = {}
 
 getgenv().FishmanState.addConn = function(conn)
+    if not conn then return nil end
     table.insert(getgenv().FishmanState._connections, conn)
     return conn
 end
@@ -50,19 +58,14 @@ end
 
 getgenv().FishmanState.disconnectAll = function()
     for _, c in ipairs(getgenv().FishmanState._connections) do
-        if c and c.Connected then c:Disconnect() end
+        if c then
+            pcall(function()
+                if c.Connected then c:Disconnect() end
+            end)
+        end
     end
     table.clear(getgenv().FishmanState._connections)
 end
-
--- Graceful exit handler on game window close
-pcall(function()
-    game:BindToClose(function()
-        if getgenv().FishmanState.SaveConfig then pcall(getgenv().FishmanState.SaveConfig) end
-        if getgenv().FishmanState.disconnectAll then pcall(getgenv().FishmanState.disconnectAll) end
-        if getgenv().FishmanState.ShutdownEverything then pcall(getgenv().FishmanState.ShutdownEverything) end
-    end)
-end)
 
 -- Baseline StopPrevious handler so that even in Lobby mode, re-executions clean up safely
 env.Fishman_StopPrevious = function()
@@ -87,20 +90,28 @@ pcall(function()
 end)
 
 local Players = game:GetService("Players")
-local TeleportService = game:GetService("TeleportService")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local HttpService = game:GetService("HttpService")
-local RunService = game:GetService("RunService")
-local UserInputService = game:GetService("UserInputService")
-local TweenService = game:GetService("TweenService")
-local GuiService = game:GetService("GuiService")
-local VirtualInputManager = game:GetService("VirtualInputManager")
 local LocalPlayer = Players.LocalPlayer
 
-while not LocalPlayer do 
-    task.wait(1)
-    LocalPlayer = Players.LocalPlayer 
+while not LocalPlayer do
+    task.wait(0.5)
+    LocalPlayer = Players.LocalPlayer
 end
+
+-- Graceful exit handler on client leave (deduplicated across reloads)
+if getgenv()._FishmanExitConn then
+    pcall(function() getgenv()._FishmanExitConn:Disconnect() end)
+    getgenv()._FishmanExitConn = nil
+end
+pcall(function()
+    getgenv()._FishmanExitConn = Players.PlayerRemoving:Connect(function(plr)
+        if plr == LocalPlayer then
+            if getgenv().FishmanState and getgenv().FishmanState.SaveConfig then
+                pcall(getgenv().FishmanState.SaveConfig)
+            end
+        end
+    end)
+end)
 
 -- 🔒 Disable Shift Lock
 pcall(function()
@@ -118,12 +129,16 @@ getgenv().FishmanState.CloseRobloxApp = function(reason)
     isAppShuttingDown = true
     warn(string.format("[Fishman Safeguard] %s -> Shutting down Roblox App...", tostring(reason)))
     getgenv().FishmanState._running = false
+    if getgenv().FishmanState.SaveConfig then pcall(getgenv().FishmanState.SaveConfig) end
     if getgenv().FishmanState.disconnectAll then pcall(getgenv().FishmanState.disconnectAll) end
     if env.Fishman_DestroyUI then pcall(env.Fishman_DestroyUI) end
     task.wait(0.3)
     pcall(function() game:Shutdown() end)
     task.wait(0.5)
-    pcall(function() (os.exit or exit)() end)
+    pcall(function()
+        local exitFn = os.exit or exit
+        if exitFn then exitFn() end
+    end)
 end
 
 getgenv().FishmanState.TriggerSafeguardShutdown = function(reason)
@@ -136,30 +151,45 @@ getgenv().FishmanState.TriggerSafeguardShutdown = function(reason)
     end
 end
 
--- Robust network/weak wifi safeguard: wait for essential player instances to fully replicate
-print("[Fishman] Waiting for weak connection safeguard (Character & PlayerGui)...")
-local character = LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
-if not character:FindFirstChild("HumanoidRootPart") then
-    local hrp = character:WaitForChild("HumanoidRootPart", 60)
-    if not hrp then
-        getgenv().FishmanState.TriggerSafeguardShutdown("HumanoidRootPart failed to load within 60 seconds.")
-        return -- Exit main thread
-    end
-end
-if not LocalPlayer:FindFirstChild("PlayerGui") then
-    local gui = LocalPlayer:WaitForChild("PlayerGui", 60)
-    if not gui then
-        getgenv().FishmanState.TriggerSafeguardShutdown("PlayerGui failed to load within 60 seconds.")
-        return -- Exit main thread
-    end
-end
-task.wait(2) -- Additional buffer to ensure client is fully responsive
-print("[Fishman] Game fully loaded!")
-
--- Active Ping Monitor removed to prevent false autoshutdown during idle/low-FPS farming.
-
 getgenv().FishmanState.targetPlaceId = 1730877806
 getgenv().FishmanState.isLobby = (game.PlaceId == getgenv().FishmanState.targetPlaceId)
+
+-- Robust network/weak wifi safeguard: wait for essential player instances with strict bounded timeouts
+print("[Fishman] Waiting for weak connection safeguard (" .. (getgenv().FishmanState.isLobby and "Lobby PlayerGui" or "Character & PlayerGui") .. ")...")
+local safeguardDeadline = os.clock() + 60
+
+if not getgenv().FishmanState.isLobby then
+    local character = LocalPlayer.Character
+    while not character and (os.clock() - (safeguardDeadline - 60)) < 60 do
+        if getgenv().FishmanSession ~= mySession then return end
+        task.wait(0.25)
+        character = LocalPlayer.Character
+    end
+    if not character then
+        getgenv().FishmanState.TriggerSafeguardShutdown("Character failed to spawn within 60 seconds.")
+        return
+    end
+    if not character:FindFirstChild("HumanoidRootPart") then
+        local remaining = math.max(5, safeguardDeadline - os.clock())
+        local hrp = character:WaitForChild("HumanoidRootPart", remaining)
+        if not hrp then
+            getgenv().FishmanState.TriggerSafeguardShutdown("HumanoidRootPart failed to load within 60 seconds.")
+            return
+        end
+    end
+end
+
+if not LocalPlayer:FindFirstChild("PlayerGui") then
+    local remaining = math.max(5, safeguardDeadline - os.clock())
+    local gui = LocalPlayer:WaitForChild("PlayerGui", remaining)
+    if not gui then
+        getgenv().FishmanState.TriggerSafeguardShutdown("PlayerGui failed to load within 60 seconds.")
+        return
+    end
+end
+
+task.wait(getgenv().FishmanState.isLobby and 0.5 or 2)
+print("[Fishman] Game fully loaded!")
 
 getgenv().FishmanState.AccountConfigs = {
     ["ReneButterbones"] = { code = "qj1ttW4JG1", dest = "Second Sea" },
@@ -183,9 +213,10 @@ local isFreshStart = true
 local savedData = nil
 pcall(function()
     if isfile and readfile and isfile(configFileName) then
-        savedData = HttpService:JSONDecode(readfile(configFileName))
-        if savedData and savedData.LastTeleportTime then
-            if os.time() - savedData.LastTeleportTime < 180 then -- 3 minutes
+        local decoded = HttpService:JSONDecode(readfile(configFileName))
+        if type(decoded) == "table" then
+            savedData = decoded
+            if tonumber(savedData.LastTeleportTime) and (os.time() - tonumber(savedData.LastTeleportTime) < 180) then
                 isFreshStart = false
             end
         end
@@ -193,37 +224,70 @@ pcall(function()
 end)
 if getgenv().FishmanQOT_Active then isFreshStart = false end
 
+-- Always load persistent preferences from savedData first
+if savedData then
+    if type(savedData.FishmanPSCodeHistory) == "table" then GlobalMem.FishmanPSCodeHistory = savedData.FishmanPSCodeHistory end
+    if savedData.FishmanBaitType ~= nil then GlobalMem.FishmanBaitType = savedData.FishmanBaitType end
+    if savedData.FishmanCloseOnDisconnect ~= nil then GlobalMem.FishmanCloseOnDisconnect = savedData.FishmanCloseOnDisconnect end
+    if GlobalMem.FishmanAutoSpawnShip == nil and savedData.FishmanAutoSpawnShip ~= nil then
+        GlobalMem.FishmanAutoSpawnShip = savedData.FishmanAutoSpawnShip
+    end
+    if savedData.LastTeleportTime ~= nil and GlobalMem.LastTeleportTime == nil then
+        GlobalMem.LastTeleportTime = savedData.LastTeleportTime
+    end
+
+    if not isFreshStart then
+        -- Continuing an active teleport sequence (<3 minutes): honor saved target & flags
+        if savedData.FishmanPSCode ~= nil then GlobalMem.FishmanPSCode = savedData.FishmanPSCode end
+        if savedData.FishmanDestination ~= nil then GlobalMem.FishmanDestination = savedData.FishmanDestination end
+        if GlobalMem.FishmanAutoTeleport == nil then GlobalMem.FishmanAutoTeleport = savedData.FishmanAutoTeleport end
+        if GlobalMem.FishmanAutoJoin == nil then GlobalMem.FishmanAutoJoin = savedData.FishmanAutoJoin end
+        if GlobalMem.FishmanAutoRouteLobby == nil then GlobalMem.FishmanAutoRouteLobby = savedData.FishmanAutoRouteLobby end
+    else
+        -- Fresh launch: fallback to saved PSCode/Destination only if loader didn't specify defaults
+        if not getgenv().FishmanDefaultPSCode and savedData.FishmanPSCode ~= nil then
+            GlobalMem.FishmanPSCode = savedData.FishmanPSCode
+        end
+        if not getgenv().FishmanDefaultDestination and savedData.FishmanDestination ~= nil then
+            GlobalMem.FishmanDestination = savedData.FishmanDestination
+        end
+    end
+    print("[Fishman] Loaded Config from file (FreshStart=" .. tostring(isFreshStart) .. ").")
+end
+
 if isFreshStart then
     if getgenv().FishmanDefaultPSCode then GlobalMem.FishmanPSCode = getgenv().FishmanDefaultPSCode end
     if getgenv().FishmanDefaultDestination then GlobalMem.FishmanDestination = getgenv().FishmanDefaultDestination end
     if getgenv().FishmanAutoSpawnShip ~= nil then GlobalMem.FishmanAutoSpawnShip = getgenv().FishmanAutoSpawnShip end
+    GlobalMem.FishmanAutoTeleport = false
     GlobalMem.FishmanAutoRouteLobby = true
 end
 
-if savedData then
-    if savedData.FishmanPSCode ~= nil then GlobalMem.FishmanPSCode = savedData.FishmanPSCode end
-    if savedData.FishmanPSCodeHistory ~= nil then GlobalMem.FishmanPSCodeHistory = savedData.FishmanPSCodeHistory end
-    if savedData.FishmanDestination ~= nil then GlobalMem.FishmanDestination = savedData.FishmanDestination end
-    if GlobalMem.FishmanAutoTeleport == nil then GlobalMem.FishmanAutoTeleport = savedData.FishmanAutoTeleport end
-    if GlobalMem.FishmanAutoJoin == nil then GlobalMem.FishmanAutoJoin = savedData.FishmanAutoJoin end
-    GlobalMem.FishmanAutoReconnect = false
-    if GlobalMem.FishmanAutoRouteLobby == nil then GlobalMem.FishmanAutoRouteLobby = savedData.FishmanAutoRouteLobby end
-    if GlobalMem.FishmanAutoSpawnShip == nil then GlobalMem.FishmanAutoSpawnShip = savedData.FishmanAutoSpawnShip end
-    if savedData.FishmanBaitType ~= nil then GlobalMem.FishmanBaitType = savedData.FishmanBaitType end
-    if savedData.FishmanCloseOnDisconnect ~= nil then GlobalMem.FishmanCloseOnDisconnect = savedData.FishmanCloseOnDisconnect end
-    if savedData.LastTeleportTime ~= nil and GlobalMem.LastTeleportTime == nil then GlobalMem.LastTeleportTime = savedData.LastTeleportTime end
-    print("[Fishman] Loaded Config from file.")
-end
-
 GlobalMem.FishmanPSCode = GlobalMem.FishmanPSCode or GlobalMem.FishmanDefaultPSCode or "qj1ttW4JG1"
-if type(GlobalMem.FishmanPSCodeHistory) ~= "table" or #GlobalMem.FishmanPSCodeHistory == 0 then
-    GlobalMem.FishmanPSCodeHistory = {GlobalMem.FishmanPSCode}
+
+-- Sanitize and deduplicate PS code history (max 10 valid non-empty strings)
+local cleanHistory = {}
+if type(GlobalMem.FishmanPSCodeHistory) == "table" then
+    for _, entry in ipairs(GlobalMem.FishmanPSCodeHistory) do
+        if type(entry) == "string" and entry ~= "" and not table.find(cleanHistory, entry) then
+            table.insert(cleanHistory, entry)
+            if #cleanHistory >= 10 then break end
+        end
+    end
 end
-if not table.find(GlobalMem.FishmanPSCodeHistory, GlobalMem.FishmanPSCode) and GlobalMem.FishmanPSCode ~= "" then
-    table.insert(GlobalMem.FishmanPSCodeHistory, 1, GlobalMem.FishmanPSCode)
+if GlobalMem.FishmanPSCode ~= "" and not table.find(cleanHistory, GlobalMem.FishmanPSCode) then
+    table.insert(cleanHistory, 1, GlobalMem.FishmanPSCode)
+    while #cleanHistory > 10 do
+        table.remove(cleanHistory)
+    end
 end
-GlobalMem.FishmanDestination = GlobalMem.FishmanDestination or GlobalMem.FishmanDefaultDestination or "tradeHub" 
-GlobalMem.FishmanAutoTeleport = GlobalMem.FishmanAutoTeleport or false 
+if #cleanHistory == 0 then
+    table.insert(cleanHistory, GlobalMem.FishmanPSCode)
+end
+GlobalMem.FishmanPSCodeHistory = cleanHistory
+
+GlobalMem.FishmanDestination = GlobalMem.FishmanDestination or GlobalMem.FishmanDefaultDestination or "tradeHub"
+GlobalMem.FishmanAutoTeleport = GlobalMem.FishmanAutoTeleport or false
 GlobalMem.FishmanAutoJoin = GlobalMem.FishmanAutoJoin or false
 GlobalMem.FishmanAutoReconnect = false
 if GlobalMem.FishmanAutoRouteLobby == nil then GlobalMem.FishmanAutoRouteLobby = true end
