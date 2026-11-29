@@ -3561,12 +3561,16 @@ do
                                 end
                                 local infoLbl = tag:FindFirstChild("Info")
                                 if infoLbl then
-                                    local legB = (acc.baits and acc.baits.Legendary) or 0
+                                    local legB = (acc.baits and tonumber(acc.baits.Legendary)) or 0
                                     local fCount = 0
-                                    if type(acc.storedFruits) == "table" then
-                                        for _, c in pairs(acc.storedFruits) do fCount += (tonumber(c) or 0) end
+                                    local cCount = 0
+                                    if type(acc._cleanFruits) == "table" then
+                                        for _, c in pairs(acc._cleanFruits) do fCount += (tonumber(c) or 0) end
                                     end
-                                    infoLbl.Text = string.format("[FISHMAN] %s\nLeg Bait: %d | Fruits: %d", plr.Name, legB, fCount)
+                                    if type(acc._cleanChests) == "table" then
+                                        for _, c in pairs(acc._cleanChests) do cCount += (tonumber(c) or 0) end
+                                    end
+                                    infoLbl.Text = string.format("[FISHMAN] %s\nLegBait: %d | Fruits: %d | Chests: %d", plr.Name, legB, fCount, cCount)
                                 end
                             else
                                 local hl = plr.Character:FindFirstChild("FishmanScriptESP_HL")
