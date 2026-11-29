@@ -32,7 +32,7 @@ local activeCycleStart = nil
 getgenv().FishmanState.isAFKModeActive = false
 getgenv().FishmanState.secondsSinceLastInput = 0
 getgenv().FishmanState.LEGENDARY_FISHES = {
-    "Anglerfish", "Golden Ribbon Angelfish", "Golden Polka Puffer", "Golden Tigerfin", "Dark Skeletal Shark", "Jack-O'-Bite"
+    "Anglerfish", "Swordfish", "Golden Ribbon Angelfish", "Golden Polka Puffer", "Golden Tigerfin", "Dark Skeletal Shark", "Jack-O'-Bite"
 }
 getgenv().FishmanState.SessionStats = {
     startTime = os.time(),
@@ -263,14 +263,17 @@ if not isLobby then
         end
     end)
     
-    local LEGENDARY_FISHES  = { "Anglerfish", "Golden Ribbon Angelfish", "Golden Polka Puffer", "Golden Tigerfin", "Dark Skeletal Shark", "Jack-O'-Bite" }
+    local LEGENDARY_FISHES  = getgenv().FishmanState.LEGENDARY_FISHES
     local MAX_PELI            = 1000000
     local BAIT_NAME           = "Common Fish Bait"
     local MIN_BAIT            = 1
     local BUY_AMOUNT          = 300
     local BAIT_SEARCH_RADIUS  = 25
     local fishToSell = { "Crimson Snapper", "Exotic Tigerfin", "Fangfish", "Zebra Ribbon Angelfish", "Blue-Lip Grouper", "Tigerfin", "Crimson Polka Puffer", "Skeletal Shark", "Candy Corn Squid" }
-    local VALID_RODS = { "Devil Fruit Rod", "Merchants Banana Rod", "Lovestruck Rod", "Fishing Rod" }
+    local VALID_RODS = {
+        "Devil Fruit Rod", "Lovestruck Rod", "Merchants Banana Rod",
+        "Angler Rod", "Jack-O'Rod", "Epic Fishing Rod", "Rare Fishing Rod", "Fishing Rod"
+    }
     
     -- ======================================================================
     -- 🚀 FLIGHT & MOVEMENT SUBSYSTEM
@@ -1527,19 +1530,29 @@ if not isLobby then
             task.wait(0.5)
             
             local currentInv = getgenv().FishmanState.Model.GetInventoryData() or inventoryData
+            local currentBaitCount = getgenv().FishmanState.Model.GetLegendaryBaitCount(currentInv)
             for _, legFish in ipairs(LEGENDARY_FISHES) do
                 if not getgenv().FishmanState._running or getgenv().FishmanState._isEmergencyPaused then break end
-                local count = tonumber(currentInv[legFish]) or 0
-                if count > 0 and craftingRemote then
-                    print(string.format("[AutoCraft] Crafting %dx %s into Legendary Bait...", count, legFish))
-                    pcall(function()
-                        craftingRemote:InvokeServer({
-                            Count = count,
+                local remainingCap = 300 - currentBaitCount
+                if remainingCap <= 0 then
+                    print("[AutoCraft] Reached 300/300 Legendary Fish Bait cap; stopping craft loop.")
+                    break
+                end
+                local owned = tonumber(currentInv[legFish]) or 0
+                local craftCount = math.min(owned, remainingCap)
+                if craftCount > 0 and craftingRemote then
+                    print(string.format("[AutoCraft] Crafting %dx %s into Legendary Bait (space left: %d)...", craftCount, legFish, remainingCap))
+                    local craftedOk, craftedRes = pcall(function()
+                        return craftingRemote:InvokeServer({
+                            Count = craftCount,
                             ExtraData = { ["Legendary Fish"] = legFish },
                             Method = "Craft",
                             BlueprintItem = "Legendary Fish Bait"
                         })
                     end)
+                    if craftedOk and craftedRes == true then
+                        currentBaitCount += craftCount
+                    end
                     task.wait(0.5)
                 end
             end
@@ -1599,12 +1612,12 @@ if not isLobby then
         local humanoid  = character and character:FindFirstChildOfClass("Humanoid")
         if not humanoid then return end
         for _, tool in ipairs(character:GetChildren()) do
-            if tool:IsA("Tool") and table.find(VALID_RODS, tool.Name) then return end
+            if tool:IsA("Tool") and (table.find(VALID_RODS, tool.Name) or tool.Name:match("Rod")) then return end
         end
         local backpack = LocalPlayer:FindFirstChild("Backpack")
         if backpack then
             for _, tool in ipairs(backpack:GetChildren()) do
-                if tool:IsA("Tool") and table.find(VALID_RODS, tool.Name) then
+                if tool:IsA("Tool") and (table.find(VALID_RODS, tool.Name) or tool.Name:match("Rod")) then
                     humanoid:EquipTool(tool)
                     task.wait(0.2)
                     return
@@ -1619,7 +1632,7 @@ if not isLobby then
         local humanoid  = character and character:FindFirstChildOfClass("Humanoid")
         if not humanoid then return end
         for _, tool in ipairs(character:GetChildren()) do
-            if tool:IsA("Tool") and table.find(VALID_RODS, tool.Name) then
+            if tool:IsA("Tool") and (table.find(VALID_RODS, tool.Name) or tool.Name:match("Rod")) then
                 humanoid:UnequipTools()
                 task.wait(0.2)
                 return
@@ -1674,10 +1687,15 @@ if not isLobby then
             end
 
             if nearest then
-                pcall(function()
-                    if shopEvent:IsA("RemoteFunction") then shopEvent:InvokeServer(nearest, BUY_AMOUNT)
-                    else shopEvent:FireServer(nearest, BUY_AMOUNT) end
-                end)
+                local inv = getgenv().FishmanState.Model.GetInventoryData()
+                local curOwned = (inv and tonumber(inv[nearest.Name])) or 0
+                local amountToBuy = math.clamp(BUY_AMOUNT - curOwned, 0, BUY_AMOUNT)
+                if amountToBuy > 0 then
+                    pcall(function()
+                        if shopEvent:IsA("RemoteFunction") then shopEvent:InvokeServer(nearest, amountToBuy)
+                        else shopEvent:FireServer(nearest, amountToBuy) end
+                    end)
+                end
             end
         end)
         task.wait(0.5)
@@ -1897,6 +1915,14 @@ end))
 local cachedFallbackWaterY = nil
 
 local function GetWaterLevel(targetPos)
+    -- Match game's exact Bobble._bobbleFall threshold (workspace.Env.WaterStuff.Falls.Position.Y) when loaded
+    local envFolder = workspace:FindFirstChild("Env")
+    local waterStuff = envFolder and envFolder:FindFirstChild("WaterStuff")
+    local falls = waterStuff and waterStuff:FindFirstChild("Falls")
+    if falls and falls:IsA("BasePart") then
+        return falls.Position.Y
+    end
+
     if waterCharFilter[1] ~= LocalPlayer.Character then
         waterCharFilter[1] = LocalPlayer.Character
         waterRayParams.FilterDescendantsInstances = waterCharFilter
@@ -2015,16 +2041,22 @@ local function DoFishingCycle()
     
     local activeBait = (getgenv().FishmanState.Model and getgenv().FishmanState.Model.State and getgenv().FishmanState.Model.State.selectedBait) or GlobalMem.FishmanBaitType or BAIT_NAME or "Common Fish Bait"
 
-    if activeBait == "Legendary Fish Bait" then
-        local legBaitCount = getgenv().FishmanState.Model.GetLegendaryBaitCount and getgenv().FishmanState.Model.GetLegendaryBaitCount() or 0
-        if legBaitCount <= 0 then
+    if activeBait == "Legendary Fish Bait" or activeBait == "Rare Fish Bait" then
+        local inv = getgenv().FishmanState.Model.GetInventoryData and getgenv().FishmanState.Model.GetInventoryData()
+        local specialBaitCount = 0
+        if activeBait == "Legendary Fish Bait" then
+            specialBaitCount = getgenv().FishmanState.Model.GetLegendaryBaitCount and getgenv().FishmanState.Model.GetLegendaryBaitCount(inv) or 0
+        elseif inv then
+            specialBaitCount = tonumber(inv["Rare Fish Bait"]) or 0
+        end
+        if specialBaitCount <= 0 then
             if not getgenv().FishmanState._lastBaitWarn or (tick() - getgenv().FishmanState._lastBaitWarn > 10) then
                 getgenv().FishmanState._lastBaitWarn = tick()
-                print("[Fishman] ⚠️ Out of Legendary Fish Bait!")
+                print("[Fishman] ⚠️ Out of " .. tostring(activeBait) .. "!")
                 if getgenv().FishmanState.Fluent and getgenv().FishmanState.Fluent.Notify then
                     getgenv().FishmanState.Fluent:Notify({
                         Title = "Bait Warning",
-                        Content = "Out of Legendary Fish Bait!",
+                        Content = "Out of " .. tostring(activeBait) .. "!",
                         Duration = 3
                     })
                 end

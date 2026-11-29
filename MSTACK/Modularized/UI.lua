@@ -1760,7 +1760,7 @@ getgenv().FishmanState.Tabs.Teleport:AddButton({
     end })
     getgenv().FishmanState.Tabs.Fishing:AddDropdown("D_BaitType", {
         Title = "Bait Type",
-        Values = { "Common Fish Bait", "Legendary Fish Bait" },
+        Values = { "Common Fish Bait", "Rare Fish Bait", "Legendary Fish Bait" },
         Default = GlobalMem.FishmanBaitType or "Common Fish Bait",
         Callback = function(Value)
             GlobalMem.FishmanBaitType = Value
