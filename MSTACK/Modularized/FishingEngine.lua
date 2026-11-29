@@ -2708,26 +2708,48 @@ getgenv().FishmanState.ShutdownEverything = function()
 end
 env.Fishman_StopPrevious = getgenv().FishmanState.ShutdownEverything
 
-getgenv().FishmanState.targetFruits = {
-    "Leopard", "Dragon", "Venom", "Mochi", "Soul", "Ope", "Buddha", "Tori", "Pteranodon",
-    "Pika", "Magu", "Goro", "Goru", "Gura", "Mera", "Hie", "Yuki", "Kage", "Yami",
-    "Suna", "Zushi", "Ito", "Paw", "Biscuit", "Smoke"
+getgenv().FishmanState.MYTHICAL_FRUITS = {
+    "Leopard", "Dragon", "Mochi", "Ope", "Venom", "Buddha", "Soul", "Tori", "Pteranodon"
+}
+getgenv().FishmanState.LEGENDARY_FRUITS_LIST = {
+    "Pika", "Magu", "Gura", "Mera", "Goro", "Yuki", "Hie", "Zushi",
+    "Kage", "Suna", "Yami", "Goru", "Ito", "Paw", "Biscuit", "Smoke"
 }
 
--- Dynamically sync any new Mythical/Legendary fruits from ReplicatedStorage.Modules.ToolDesc.Fruits
+getgenv().FishmanState.targetFruits = {}
+for _, f in ipairs(getgenv().FishmanState.MYTHICAL_FRUITS) do
+    table.insert(getgenv().FishmanState.targetFruits, f)
+end
+for _, f in ipairs(getgenv().FishmanState.LEGENDARY_FRUITS_LIST) do
+    table.insert(getgenv().FishmanState.targetFruits, f)
+end
+
+-- Dynamically sync ONLY Mythical & Legendary fruits from ReplicatedStorage.Modules.ToolDesc.Fruits
 task.spawn(function()
     pcall(function()
         local modules = ReplicatedStorage:WaitForChild("Modules", 15)
         local toolDesc = modules and modules:WaitForChild("ToolDesc", 15)
         local fruitsFolder = toolDesc and toolDesc:WaitForChild("Fruits", 15)
         if fruitsFolder then
-            for _, tierName in ipairs({ "Mythical", "Legendary" }) do
-                local tierFolder = fruitsFolder:FindFirstChild(tierName)
-                if tierFolder then
-                    for _, item in ipairs(tierFolder:GetChildren()) do
-                        if not table.find(getgenv().FishmanState.targetFruits, item.Name) then
-                            table.insert(getgenv().FishmanState.targetFruits, item.Name)
-                        end
+            local mythFolder = fruitsFolder:FindFirstChild("Mythical")
+            if mythFolder then
+                for _, item in ipairs(mythFolder:GetChildren()) do
+                    if not table.find(getgenv().FishmanState.MYTHICAL_FRUITS, item.Name) then
+                        table.insert(getgenv().FishmanState.MYTHICAL_FRUITS, item.Name)
+                    end
+                    if not table.find(getgenv().FishmanState.targetFruits, item.Name) then
+                        table.insert(getgenv().FishmanState.targetFruits, item.Name)
+                    end
+                end
+            end
+            local legFolder = fruitsFolder:FindFirstChild("Legendary")
+            if legFolder then
+                for _, item in ipairs(legFolder:GetChildren()) do
+                    if not table.find(getgenv().FishmanState.LEGENDARY_FRUITS_LIST, item.Name) then
+                        table.insert(getgenv().FishmanState.LEGENDARY_FRUITS_LIST, item.Name)
+                    end
+                    if not table.find(getgenv().FishmanState.targetFruits, item.Name) then
+                        table.insert(getgenv().FishmanState.targetFruits, item.Name)
                     end
                 end
             end
@@ -2847,13 +2869,27 @@ local function scanBackpackFruits(fruitList, itemList)
     return inventoryCounts, foundAny
 end
 
+local NON_FRUIT_KEYWORDS = {
+    "blueprint", "rod", "bag", "chest", "outfit", "cape", "scarf",
+    "hat", "tophat", "helmet", "armor", "gourd", "claw", "mask", "shades", "wings"
+}
+
+local function hasNonFruitKeyword(strLower)
+    for _, kw in ipairs(NON_FRUIT_KEYWORDS) do
+        if string.find(strLower, kw, 1, true) then
+            return true
+        end
+    end
+    return false
+end
+
 local function isStoredFruitKey(itemKeyLower, fruitLower)
-    if string.find(itemKeyLower, "blueprint", 1, true) then return false end
+    if hasNonFruitKeyword(itemKeyLower) then return false end
     if itemKeyLower == fruitLower then return true end
     if itemKeyLower == (fruitLower .. "-" .. fruitLower) then return true end
     if string.find(itemKeyLower, "^" .. fruitLower .. "%-" .. fruitLower .. "%s") then return true end
     if string.find(itemKeyLower, "^" .. fruitLower .. "%s+fruit$") then return true end
-    if string.find(itemKeyLower, "model[:%s]+" .. fruitLower) then return true end
+    if string.find(itemKeyLower, "model[:%s]+" .. fruitLower .. "$") then return true end
     return false
 end
 

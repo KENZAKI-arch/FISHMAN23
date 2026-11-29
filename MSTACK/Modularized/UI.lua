@@ -3126,12 +3126,43 @@ do
         return math.floor(secs / 3600) .. "h ago"
     end
 
-    local function isCleanFruitEntry(itemName)
-        local low = string.lower(tostring(itemName or ""))
-        if low == "" or string.find(low, "blueprint", 1, true) or string.find(low, "rod", 1, true) or string.find(low, "bag", 1, true) or string.find(low, "chest", 1, true) or string.find(low, "hoverboard", 1, true) or string.find(low, "scroll", 1, true) or string.find(low, "essence", 1, true) or string.find(low, "root", 1, true) then
+    local function matchAllowedMythLegFruit(itemName)
+        local low = string.lower(tostring(itemName or "")):gsub("^%s*(.-)%s*$", "%1")
+        if low == "" then return nil, nil end
+        for _, bad in ipairs({ "blueprint", "rod", "bag", "chest", "hoverboard", "scroll", "essence", "root", "outfit", "cape", "scarf", "hat", "tophat", "helmet", "armor", "gourd", "claw", "mask", "shades", "wings" }) do
+            if string.find(low, bad, 1, true) then
+                return nil, nil
+            end
+        end
+
+        local mythList = getgenv().FishmanState.MYTHICAL_FRUITS or {
+            "Leopard", "Dragon", "Mochi", "Ope", "Venom", "Buddha", "Soul", "Tori", "Pteranodon"
+        }
+        local legList = getgenv().FishmanState.LEGENDARY_FRUITS_LIST or {
+            "Pika", "Magu", "Gura", "Mera", "Goro", "Yuki", "Hie", "Zushi",
+            "Kage", "Suna", "Yami", "Goru", "Ito", "Paw", "Biscuit", "Smoke"
+        }
+
+        local function matchesFruitToken(fLow)
+            if low == fLow then return true end
+            if low == (fLow .. "-" .. fLow) then return true end
+            if string.find(low, "^" .. fLow .. "%-" .. fLow .. "%s") then return true end
+            if string.find(low, "^" .. fLow .. "%s+fruit$") then return true end
+            if string.find(low, "model[:%s]+" .. fLow .. "$") then return true end
             return false
         end
-        return true
+
+        for _, fName in ipairs(mythList) do
+            if matchesFruitToken(string.lower(fName)) then
+                return fName, "Mythical"
+            end
+        end
+        for _, fName in ipairs(legList) do
+            if matchesFruitToken(string.lower(fName)) then
+                return fName, "Legendary"
+            end
+        end
+        return nil, nil
     end
 
     local function isCleanChestEntry(itemName)
@@ -3139,7 +3170,7 @@ do
         if low == "" or string.find(low, "blueprint", 1, true) then
             return false
         end
-        return string.find(low, "chest", 1, true) ~= nil
+        return string.find(low, "fruit chest", 1, true) ~= nil or low == "mythical chest" or low == "legendary chest"
     end
 
     local function getAccountCleanFruitsAndChests(acc)
@@ -3148,8 +3179,11 @@ do
         if type(acc.storedFruits) == "table" then
             for k, v in pairs(acc.storedFruits) do
                 local n = tonumber(v) or 0
-                if n > 0 and isCleanFruitEntry(k) then
-                    fruitsMap[k] = (fruitsMap[k] or 0) + n
+                if n > 0 then
+                    local canonicalFruit = matchAllowedMythLegFruit(k)
+                    if canonicalFruit then
+                        fruitsMap[canonicalFruit] = (fruitsMap[canonicalFruit] or 0) + n
+                    end
                 end
             end
         end
@@ -3159,8 +3193,11 @@ do
                 if n > 0 then
                     if isCleanChestEntry(k) then
                         chestsMap[k] = (chestsMap[k] or 0) + n
-                    elseif isCleanFruitEntry(k) then
-                        fruitsMap[k] = (fruitsMap[k] or 0) + n
+                    else
+                        local canonicalFruit = matchAllowedMythLegFruit(k)
+                        if canonicalFruit then
+                            fruitsMap[canonicalFruit] = (fruitsMap[canonicalFruit] or 0) + n
+                        end
                     end
                 end
             end
@@ -3190,6 +3227,7 @@ do
         local totalLegFish = 0
         local totalFruits = 0
         local totalChests = 0
+        local overallFruitsByType = {}
 
         local dropdownLabels = {}
         local sigParts = {}
@@ -3220,7 +3258,11 @@ do
             if acc.isScriptUser or includeAllServerPlayers then
                 totalLegBait += (acc.baits and tonumber(acc.baits.Legendary)) or 0
                 totalLegFish += tonumber(acc.totalLegendaryFish) or 0
-                for _, c in pairs(accFruits) do totalFruits += (tonumber(c) or 0) end
+                for fName, c in pairs(accFruits) do
+                    local num = tonumber(c) or 0
+                    totalFruits += num
+                    overallFruitsByType[fName] = (overallFruitsByType[fName] or 0) + num
+                end
                 for _, c in pairs(accChests) do totalChests += (tonumber(c) or 0) end
             end
 
@@ -3235,10 +3277,12 @@ do
             D_SourcingAccount:SetValues(dropdownLabels)
         end
 
+        local overallFruitListStr = formatCountMap(overallFruitsByType, 25)
         FleetOverviewPara:SetDesc(string.format(
-            "Script Users in Server: %d  |  Online Elsewhere: %d  |  Saved: %d\nOverall Stock -> Leg Baits: %d  |  Leg Fishes: %d  |  Fruits: %d  |  Chests: %d",
+            "Script Users in Server: %d  |  Online Elsewhere: %d  |  Saved: %d\nOverall Stock -> Leg Baits: %d  |  Leg Fishes: %d  |  Myth/Leg Fruits: %d  |  Chests: %d\nFruits Breakdown: %s",
             inServerScriptCount, onlineOtherServerCount, offlineCachedCount,
-            totalLegBait, totalLegFish, totalFruits, totalChests
+            totalLegBait, totalLegFish, totalFruits, totalChests,
+            overallFruitListStr
         ))
 
         -- Update Search / Stock Leaderboard (strictly Leg Bait, Chests, & Fruits — zero Blueprints)
