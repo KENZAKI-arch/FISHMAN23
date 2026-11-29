@@ -98,6 +98,10 @@ while not LocalPlayer do
     LocalPlayer = Players.LocalPlayer
 end
 
+if type(setwindowtitle) == "function" then
+    pcall(setwindowtitle, "Roblox - " .. tostring(LocalPlayer.Name))
+end
+
 -- Graceful exit handler on client leave (deduplicated across reloads)
 if getgenv()._FishmanExitConn then
     pcall(function() getgenv()._FishmanExitConn:Disconnect() end)

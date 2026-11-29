@@ -83,6 +83,9 @@ local DefaultDestination = "tradeHub"
 
 -- Apply Configuration
 local playerName = LocalPlayer.Name
+if type(setwindowtitle) == "function" then
+    pcall(setwindowtitle, "Roblox - " .. playerName)
+end
 local chosenCode = DefaultPSCode
 local chosenDest = DefaultDestination
 if chosenDest == "Trade Hub" then chosenDest = "tradeHub" end
