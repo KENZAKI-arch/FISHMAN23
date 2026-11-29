@@ -3089,3 +3089,459 @@ getgenv().FishmanState.dropFruits = function(fruitList)
     end
 end
 
+-- ======================================================================
+-- 📦 FISHMAN FLEET & SCRIPT-PLAYER INVENTORY SOURCING ENGINE
+-- ======================================================================
+local FLEET_INDEX_FILE = "FishmanFleet_Index.json"
+local TAGGED_ACCOUNTS_FILE = "FishmanTaggedAccounts.json"
+local lastFleetWriteClock = 0
+
+local PLACE_LABELS = {
+    [1730877806] = "Lobby",
+    [3978370137] = "First Sea",
+    [7465136166] = "Second Sea",
+    [7369873099] = "Trade Hub",
+    [6811831486] = "Trade Hub"
+}
+
+local function readJsonFileSafe(fileName)
+    if not (isfile and readfile) then return nil end
+    local ok, res = pcall(function()
+        if isfile(fileName) then
+            return HttpService:JSONDecode(readfile(fileName))
+        end
+        return nil
+    end)
+    if ok and type(res) == "table" then
+        return res
+    end
+    return nil
+end
+
+local function writeJsonFileSafe(fileName, tbl)
+    if not writefile then return false end
+    local ok = pcall(function()
+        writefile(fileName, HttpService:JSONEncode(tbl))
+    end)
+    return ok
+end
+
+local function getTaggedAccountsMap()
+    local list = readJsonFileSafe(TAGGED_ACCOUNTS_FILE)
+    local map = {}
+    if type(list) == "table" then
+        for k, v in pairs(list) do
+            if type(k) == "number" and type(v) == "string" and v ~= "" then
+                map[string.lower(v)] = v
+            elseif type(k) == "string" and v == true then
+                map[string.lower(k)] = k
+            end
+        end
+    end
+    return map
+end
+
+getgenv().FishmanState.TagScriptAccount = function(username)
+    local trimmed = type(username) == "string" and username:gsub("^%s*(.-)%s*$", "%1") or ""
+    if trimmed == "" then return false end
+    local map = getTaggedAccountsMap()
+    map[string.lower(trimmed)] = trimmed
+    local out = {}
+    for _, orig in pairs(map) do table.insert(out, orig) end
+    table.sort(out)
+    writeJsonFileSafe(TAGGED_ACCOUNTS_FILE, out)
+    return true
+end
+
+getgenv().FishmanState.UntagScriptAccount = function(username)
+    local trimmed = type(username) == "string" and username:gsub("^%s*(.-)%s*$", "%1") or ""
+    if trimmed == "" then return false end
+    local map = getTaggedAccountsMap()
+    map[string.lower(trimmed)] = nil
+    local out = {}
+    for _, orig in pairs(map) do table.insert(out, orig) end
+    table.sort(out)
+    writeJsonFileSafe(TAGGED_ACCOUNTS_FILE, out)
+    return true
+end
+
+local function registerInFleetIndex(username)
+    local idxList = readJsonFileSafe(FLEET_INDEX_FILE) or {}
+    local found = false
+    for _, name in ipairs(idxList) do
+        if string.lower(tostring(name)) == string.lower(username) then
+            found = true
+            break
+        end
+    end
+    if not found then
+        table.insert(idxList, username)
+        writeJsonFileSafe(FLEET_INDEX_FILE, idxList)
+    end
+end
+
+local function extractStructuredInventory(rawInv, bpToolsMap)
+    rawInv = type(rawInv) == "table" and rawInv or {}
+    bpToolsMap = type(bpToolsMap) == "table" and bpToolsMap or {}
+
+    local fruitList = getgenv().FishmanState.targetFruits or {}
+    local itemList = getgenv().FishmanState.trackedItems or {}
+    local legFishList = getgenv().FishmanState.LEGENDARY_FISHES or {}
+
+    local baits = {
+        Common = tonumber(rawInv["Common Fish Bait"]) or 0,
+        Rare = tonumber(rawInv["Rare Fish Bait"]) or 0,
+        Legendary = tonumber(rawInv["Legendary Fish Bait"] or rawInv["Legendary Bait"]) or 0
+    }
+    if baits.Legendary == 0 then
+        for k, v in pairs(rawInv) do
+            if type(k) == "string" and string.find(k:lower(), "legendary", 1, true) and string.find(k:lower(), "bait", 1, true) then
+                baits.Legendary = tonumber(v) or 0
+                break
+            end
+        end
+    end
+
+    local legendaryFish = {}
+    local totalLegendaryFish = 0
+    for _, lf in ipairs(legFishList) do
+        local c = tonumber(rawInv[lf]) or 0
+        if c > 0 then
+            legendaryFish[lf] = c
+            totalLegendaryFish += c
+        end
+    end
+
+    local storedFruits = {}
+    local trackedFound = {}
+    local cleanInv = {}
+
+    for itemKey, itemVal in pairs(rawInv) do
+        local count = (type(itemVal) == "number" and itemVal) or (itemVal == true and 1) or tonumber(itemVal) or 0
+        if count > 0 and type(itemKey) == "string" then
+            cleanInv[itemKey] = count
+            local keyLower = string.lower(itemKey)
+
+            local matchedFruit = false
+            for _, fName in ipairs(fruitList) do
+                if isStoredFruitKey(keyLower, string.lower(fName)) then
+                    storedFruits[itemKey] = count
+                    matchedFruit = true
+                    break
+                end
+            end
+
+            if not matchedFruit then
+                for _, tName in ipairs(itemList) do
+                    if string.find(keyLower, string.lower(tName), 1, true) then
+                        trackedFound[itemKey] = count
+                        break
+                    end
+                end
+            end
+        end
+    end
+
+    return {
+        baits = baits,
+        legendaryFish = legendaryFish,
+        totalLegendaryFish = totalLegendaryFish,
+        storedFruits = storedFruits,
+        backpackFruits = bpToolsMap,
+        trackedItems = trackedFound,
+        hasPrestigeBag = (cleanInv["Prestige Fruitbag"] or 0) > 0,
+        inventory = cleanInv
+    }
+end
+
+local function scanPlayerTools(plr)
+    local counts = {}
+    if not plr then return counts end
+    local fruitList = getgenv().FishmanState.targetFruits or {}
+    local itemList = getgenv().FishmanState.trackedItems or {}
+
+    local function checkContainer(container)
+        if not container then return end
+        for _, child in ipairs(container:GetChildren()) do
+            if child:IsA("Tool") then
+                if matchSpecialFruit(child, fruitList) or matchTrackedItem(string.lower(child.Name), itemList) then
+                    counts[child.Name] = (counts[child.Name] or 0) + 1
+                end
+            end
+        end
+    end
+
+    checkContainer(plr:FindFirstChild("Backpack"))
+    checkContainer(plr.Character)
+    return counts
+end
+
+local function inspectLiveServerPlayer(plr)
+    if not plr then return nil end
+    local rawInv = nil
+    local peli = 0
+    local fishesCaught = 0
+    local equippedTitle = ""
+
+    local pStats = ReplicatedStorage:FindFirstChild("Stats" .. plr.Name)
+    if pStats then
+        local st = pStats:FindFirstChild("Stats")
+        if st then
+            local peliVal = st:FindFirstChild("Peli")
+            local fishVal = st:FindFirstChild("FishesCaught")
+            peli = (peliVal and tonumber(peliVal.Value)) or 0
+            fishesCaught = (fishVal and tonumber(fishVal.Value)) or 0
+        end
+        local titlesFolder = pStats:FindFirstChild("Titles")
+        local eqTitle = titlesFolder and titlesFolder:FindFirstChild("EquipedTitle")
+        if eqTitle and type(eqTitle.Value) == "string" then
+            equippedTitle = eqTitle.Value
+        end
+        local invFolder = pStats:FindFirstChild("Inventory")
+        local invVal = invFolder and invFolder:FindFirstChild("Inventory")
+        if invVal and type(invVal.Value) == "string" and invVal.Value ~= "" then
+            local ok, decoded = pcall(HttpService.JSONDecode, HttpService, invVal.Value)
+            if ok and type(decoded) == "table" then
+                rawInv = decoded
+            end
+        end
+    end
+
+    -- Also merge any items publicly listed on their Trading Sign attribute if rawInv wasn't replicated
+    local signRaw = plr:GetAttribute("TradingSignItems")
+    if type(signRaw) == "string" and signRaw ~= "" then
+        local ok, signData = pcall(HttpService.JSONDecode, HttpService, signRaw)
+        if ok and type(signData) == "table" and type(signData.Offering) == "table" then
+            rawInv = rawInv or {}
+            for k, v in pairs(signData.Offering) do
+                local num = tonumber(v) or 0
+                if num > 0 and (rawInv[k] == nil or rawInv[k] < num) then
+                    rawInv[k] = num
+                end
+            end
+        end
+    end
+
+    local bpTools = scanPlayerTools(plr)
+    return {
+        hasStatsFolder = (pStats ~= nil),
+        hasReplicatedInv = (rawInv ~= nil),
+        rawInv = rawInv,
+        peli = peli,
+        fishesCaught = fishesCaught,
+        equippedTitle = equippedTitle,
+        bpTools = bpTools
+    }
+end
+
+getgenv().FishmanState.BroadcastFleetSnapshot = function(forceNow)
+    if not writefile then return end
+    local nowClock = os.clock()
+    if not forceNow and (nowClock - lastFleetWriteClock) < 2.0 then
+        return
+    end
+    lastFleetWriteClock = nowClock
+
+    pcall(function()
+        local fileName = "FishmanFleet_" .. LocalPlayer.Name .. ".json"
+        local existing = readJsonFileSafe(fileName)
+
+        local live = inspectLiveServerPlayer(LocalPlayer)
+        local rawInv = (live and live.rawInv)
+            or (getgenv().FishmanState.Model and getgenv().FishmanState.Model.GetInventoryData and getgenv().FishmanState.Model.GetInventoryData())
+            or (existing and existing.inventory)
+            or {}
+
+        local bpTools = (live and live.bpTools) or scanPlayerTools(LocalPlayer)
+        local structured = extractStructuredInventory(rawInv, bpTools)
+
+        local livePS = (getgenv().FishmanState.GetCurrentPSCode and getgenv().FishmanState.GetCurrentPSCode()) or ""
+        local psCode = (livePS ~= "" and livePS) or GlobalMem.FishmanPSCode or ""
+
+        local record = {
+            username = LocalPlayer.Name,
+            displayName = LocalPlayer.DisplayName or LocalPlayer.Name,
+            userId = LocalPlayer.UserId,
+            isScriptUser = true,
+            placeId = game.PlaceId,
+            seaName = PLACE_LABELS[game.PlaceId] or ("Place " .. tostring(game.PlaceId)),
+            jobId = game.JobId,
+            psCode = psCode,
+            destination = GlobalMem.FishmanDestination or "",
+            timestamp = os.time(),
+            peli = (live and live.peli and live.peli > 0 and live.peli) or (existing and existing.peli) or 0,
+            fishesCaught = (live and live.fishesCaught and live.fishesCaught > 0 and live.fishesCaught) or (existing and existing.fishesCaught) or 0,
+            equippedTitle = (live and live.equippedTitle ~= "" and live.equippedTitle) or (existing and existing.equippedTitle) or "",
+            hasPrestigeBag = structured.hasPrestigeBag,
+            baits = structured.baits,
+            legendaryFish = structured.legendaryFish,
+            totalLegendaryFish = structured.totalLegendaryFish,
+            storedFruits = structured.storedFruits,
+            backpackFruits = structured.backpackFruits,
+            trackedItems = structured.trackedItems,
+            inventory = structured.inventory
+        }
+
+        registerInFleetIndex(LocalPlayer.Name)
+        writeJsonFileSafe(fileName, record)
+    end)
+end
+
+getgenv().FishmanState.IsKnownScriptPlayer = function(playerName)
+    if type(playerName) ~= "string" or playerName == "" then return false end
+    if playerName == LocalPlayer.Name then return true end
+    if getgenv().FishmanState.AccountConfigs and getgenv().FishmanState.AccountConfigs[playerName] then
+        return true
+    end
+    local tagged = getTaggedAccountsMap()
+    if tagged[string.lower(playerName)] then
+        return true
+    end
+    if isfile and pcall(function() return isfile("FishmanFleet_" .. playerName .. ".json") end) then
+        local ok, exists = pcall(isfile, "FishmanFleet_" .. playerName .. ".json")
+        if ok and exists then return true end
+    end
+    return false
+end
+
+getgenv().FishmanState.GetSourcingAccounts = function(includeAllServerPlayers)
+    local byLowerName = {}
+    local now = os.time()
+
+    -- 1. Discover all Fleet JSON files (via Index + listfiles + AccountConfigs + Tagged)
+    local candidateNames = { LocalPlayer.Name }
+    local seenCand = { [string.lower(LocalPlayer.Name)] = true }
+
+    local function addCandidate(name)
+        if type(name) == "string" and name ~= "" then
+            local low = string.lower(name)
+            if not seenCand[low] then
+                seenCand[low] = true
+                table.insert(candidateNames, name)
+            end
+        end
+    end
+
+    local idxList = readJsonFileSafe(FLEET_INDEX_FILE)
+    if type(idxList) == "table" then
+        for _, n in ipairs(idxList) do addCandidate(n) end
+    end
+    if getgenv().FishmanState.AccountConfigs then
+        for accName, _ in pairs(getgenv().FishmanState.AccountConfigs) do
+            addCandidate(accName)
+        end
+    end
+    for _, taggedName in pairs(getTaggedAccountsMap()) do
+        addCandidate(taggedName)
+    end
+    if listfiles then
+        pcall(function()
+            for _, path in ipairs(listfiles("")) do
+                local matched = tostring(path):match("FishmanFleet_([^/\\]+)%.json$")
+                if matched and matched ~= "Index" then
+                    addCandidate(matched)
+                end
+            end
+        end)
+    end
+
+    for _, name in ipairs(candidateNames) do
+        local saved = readJsonFileSafe("FishmanFleet_" .. name .. ".json")
+        if type(saved) == "table" and saved.username then
+            local age = math.max(0, now - (tonumber(saved.timestamp) or 0))
+            saved.isScriptUser = true
+            saved.inCurrentServer = false
+            saved.isOnline = (age <= 25)
+            saved.ageSeconds = age
+            byLowerName[string.lower(saved.username)] = saved
+        end
+    end
+
+    -- 2. Overlay live players currently in this server
+    local taggedMap = getTaggedAccountsMap()
+    for _, plr in ipairs(Players:GetPlayers()) do
+        local low = string.lower(plr.Name)
+        local fleetEntry = byLowerName[low]
+        local isConfigured = (getgenv().FishmanState.AccountConfigs and getgenv().FishmanState.AccountConfigs[plr.Name] ~= nil) or false
+        local isTagged = (taggedMap[low] ~= nil)
+        local isScript = (plr == LocalPlayer) or (fleetEntry ~= nil) or isConfigured or isTagged
+
+        if isScript or includeAllServerPlayers then
+            local live = inspectLiveServerPlayer(plr)
+            local mergedRawInv = (live and live.rawInv) or (fleetEntry and fleetEntry.inventory) or {}
+            local mergedBp = {}
+            if fleetEntry and type(fleetEntry.backpackFruits) == "table" and plr ~= LocalPlayer and (not live or next(live.bpTools) == nil) then
+                mergedBp = fleetEntry.backpackFruits
+            elseif live then
+                mergedBp = live.bpTools
+            end
+
+            local structured = extractStructuredInventory(mergedRawInv, mergedBp)
+            local livePS = (getgenv().FishmanState.GetCurrentPSCode and getgenv().FishmanState.GetCurrentPSCode()) or ""
+
+            byLowerName[low] = {
+                username = plr.Name,
+                displayName = plr.DisplayName or plr.Name,
+                userId = plr.UserId,
+                isScriptUser = isScript,
+                isSelf = (plr == LocalPlayer),
+                inCurrentServer = true,
+                isOnline = true,
+                ageSeconds = 0,
+                placeId = game.PlaceId,
+                seaName = PLACE_LABELS[game.PlaceId] or ("Place " .. tostring(game.PlaceId)),
+                jobId = game.JobId,
+                psCode = (livePS ~= "" and livePS) or (fleetEntry and fleetEntry.psCode) or GlobalMem.FishmanPSCode or "",
+                timestamp = now,
+                peli = (live and live.peli > 0 and live.peli) or (fleetEntry and fleetEntry.peli) or 0,
+                fishesCaught = (live and live.fishesCaught > 0 and live.fishesCaught) or (fleetEntry and fleetEntry.fishesCaught) or 0,
+                equippedTitle = (live and live.equippedTitle ~= "" and live.equippedTitle) or (fleetEntry and fleetEntry.equippedTitle) or "",
+                hasPrestigeBag = structured.hasPrestigeBag,
+                hasLiveReplicatedInv = (live and live.hasReplicatedInv) or (fleetEntry ~= nil),
+                baits = structured.baits,
+                legendaryFish = structured.legendaryFish,
+                totalLegendaryFish = structured.totalLegendaryFish,
+                storedFruits = structured.storedFruits,
+                backpackFruits = structured.backpackFruits,
+                trackedItems = structured.trackedItems,
+                inventory = structured.inventory
+            }
+        end
+    end
+
+    local results = {}
+    for _, rec in pairs(byLowerName) do
+        table.insert(results, rec)
+    end
+
+    table.sort(results, function(a, b)
+        local function rank(r)
+            if r.inCurrentServer and r.isScriptUser and not r.isSelf then return 1 end
+            if r.isSelf then return 2 end
+            if r.isOnline and r.isScriptUser then return 3 end
+            if r.inCurrentServer then return 4 end
+            return 5
+        end
+        local ra, rb = rank(a), rank(b)
+        if ra ~= rb then return ra < rb end
+        return string.lower(a.username) < string.lower(b.username)
+    end)
+
+    return results
+end
+
+-- Initial & periodic Fleet heartbeat sync
+task.spawn(function()
+    task.wait(1)
+    if getgenv().FishmanState.BroadcastFleetSnapshot then
+        getgenv().FishmanState.BroadcastFleetSnapshot(true)
+    end
+    while getgenv().FishmanSession == mySession and getgenv().FishmanState._running do
+        task.wait(5)
+        if getgenv().FishmanState.BroadcastFleetSnapshot then
+            getgenv().FishmanState.BroadcastFleetSnapshot(true)
+        end
+    end
+end)
+
+
