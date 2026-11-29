@@ -68,6 +68,101 @@ getgenv().FishmanState.Model.State = {
     selectedBait          = GlobalMem.FishmanBaitType or "Common Fish Bait",
 }
 
+-- Safe default stubs so UI controls never error if invoked in Lobby or before remotes finish loading
+local function noopFalse() return false end
+local function noopZero() return 0 end
+local function noopNil() return nil end
+local function noopEmpty() end
+
+getgenv().FishmanState.Model.EnableFlight = noopEmpty
+getgenv().FishmanState.Model.DisableFlight = noopEmpty
+getgenv().FishmanState.Model.NavigateTo = noopNil
+getgenv().FishmanState.Model.HandleMovement = noopEmpty
+getgenv().FishmanState.Model.StartTraveling = noopEmpty
+getgenv().FishmanState.Model.StopMovingToFishingSpot = noopEmpty
+getgenv().FishmanState.Model.MoveToFishingSpot = noopFalse
+getgenv().FishmanState.Model.CraftFlyPath = noopEmpty
+getgenv().FishmanState.Model.ReturnToShip = noopFalse
+getgenv().FishmanState.Model.ExecuteLegendaryCraft = noopEmpty
+getgenv().FishmanState.Model.GetInventoryData = noopNil
+getgenv().FishmanState.Model.GetLegendaryBaitCount = noopZero
+getgenv().FishmanState.Model.EnsureAtFishingSpot = noopEmpty
+getgenv().FishmanState.Model.ForceCraftAll = noopEmpty
+getgenv().FishmanState.Model.EquipRod = noopEmpty
+getgenv().FishmanState.Model.UnequipRod = noopEmpty
+getgenv().FishmanState.Model.BuyNearestBait = noopEmpty
+getgenv().FishmanState.Model.SaveHoverboardPos = noopEmpty
+getgenv().FishmanState.Model.LoadHoverboardPos = noopNil
+getgenv().FishmanState.Model.FindHoverboard = noopNil
+getgenv().FishmanState.Model.RefillMegBait = noopEmpty
+getgenv().FishmanState.Model.CheckInventory = noopEmpty
+getgenv().FishmanState.Model.countMegalodons = noopZero
+getgenv().FishmanState.Model.AbortActiveFishingCycle = noopEmpty
+
+local function restoreCoreBodyCollision(char)
+    if not char then return end
+    for _, p in ipairs(char:GetDescendants()) do
+        if p:IsA("BasePart") and (p.Name == "UpperTorso" or p.Name == "LowerTorso" or p.Name == "Torso" or p.Name == "Head") then
+            p.CanCollide = true
+        end
+    end
+end
+
+local function safeFlatUnit(vec, fallback)
+    local flat = Vector3.new(vec.X, 0, vec.Z)
+    if flat.Magnitude > 1e-4 then
+        return flat.Unit
+    end
+    if fallback then
+        local fbFlat = Vector3.new(fallback.X, 0, fallback.Z)
+        if fbFlat.Magnitude > 1e-4 then
+            return fbFlat.Unit
+        end
+    end
+    return Vector3.new(0, 0, -1)
+end
+
+getgenv().FishmanState.UpdateSessionStats = function(inventoryData)
+    if type(inventoryData) ~= "table" then return end
+    local stats = getgenv().FishmanState.SessionStats
+    if not stats then return end
+
+    local legList = getgenv().FishmanState.LEGENDARY_FISHES or {}
+    if not stats.lastInventoryCounts then
+        stats.lastInventoryCounts = {}
+        for _, legFish in ipairs(legList) do
+            stats.lastInventoryCounts[legFish] = tonumber(inventoryData[legFish]) or 0
+            stats.legendaryByType[legFish] = stats.legendaryByType[legFish] or 0
+        end
+        return
+    end
+
+    for _, legFish in ipairs(legList) do
+        local cur = tonumber(inventoryData[legFish]) or 0
+        local prev = stats.lastInventoryCounts[legFish] or 0
+        if cur > prev then
+            local gained = cur - prev
+            stats.totalLegendaryCaught = stats.totalLegendaryCaught + gained
+            stats.legendaryByType[legFish] = (stats.legendaryByType[legFish] or 0) + gained
+        end
+        stats.lastInventoryCounts[legFish] = cur
+    end
+end
+
+getgenv().FishmanState.ResetSessionStats = function()
+    local stats = getgenv().FishmanState.SessionStats
+    if not stats then return end
+    stats.startTime = os.time()
+    stats.totalCasts = 0
+    stats.totalLegendaryCaught = 0
+    table.clear(stats.legendaryByType)
+    stats.lastInventoryCounts = nil
+    local inv = getgenv().FishmanState.Model and getgenv().FishmanState.Model.GetInventoryData and getgenv().FishmanState.Model.GetInventoryData()
+    if inv then
+        getgenv().FishmanState.UpdateSessionStats(inv)
+    end
+end
+
 local function getActionRemote()
     if Remote then return Remote end
     local fishingFolder = ReplicatedStorage:FindFirstChild("Fishing")
@@ -217,6 +312,7 @@ if not isLobby then
             rootPart.Velocity = Vector3.zero
             rootPart.RotVelocity = Vector3.zero
         end
+        restoreCoreBodyCollision(character)
         if humanoid then humanoid.PlatformStand = false end
         if getgenv().FishmanState.Model.State then
             getgenv().FishmanState.Model.State.isCraftFlying = false
@@ -367,31 +463,49 @@ if not isLobby then
         for _, part in ipairs(object:GetDescendants()) do
             if part:IsA("BasePart") then table.insert(cachedParts, part) end
         end
-        local descAdded = object.DescendantAdded:Connect(function(part)
+        local descAdded = getgenv().FishmanState.addConn(object.DescendantAdded:Connect(function(part)
             if part:IsA("BasePart") then table.insert(cachedParts, part) end
-        end)
+        end))
 
-        noclipConnection = RunService.Stepped:Connect(function()
-            if not getgenv().FishmanState._running then 
-                if descAdded then descAdded:Disconnect() end
-                navigator:Cancel() 
-                return 
+        function navigator:Cancel()
+            if not self._isNavigating and not connection and not noclipConnection then return end
+            self._isNavigating = false
+            if descAdded then
+                getgenv().FishmanState.removeConn(descAdded)
+                descAdded = nil
+            end
+            if connection then
+                getgenv().FishmanState.removeConn(connection)
+                connection = nil
+            end
+            if noclipConnection then
+                getgenv().FishmanState.removeConn(noclipConnection)
+                noclipConnection = nil
+            end
+            if bv then pcall(function() bv:Destroy() end); bv = nil end
+            if bg then pcall(function() bg:Destroy() end); bg = nil end
+            if object and object.Parent then
+                restoreCoreBodyCollision(object)
+            end
+            if humanoid and humanoid.Parent then
+                humanoid.PlatformStand = false
+            end
+        end
+
+        noclipConnection = getgenv().FishmanState.addConn(RunService.Stepped:Connect(function()
+            if not getgenv().FishmanState._running or getgenv().FishmanSession ~= mySession then
+                navigator:Cancel()
+                return
             end
             if not navigator._isNavigating or navigator._isPaused then return end
             for _, part in ipairs(cachedParts) do
-                if part.CanCollide then part.CanCollide = false end
+                if part and part.Parent and part.CanCollide then part.CanCollide = false end
             end
-        end)
-        
-        local originalCancel = navigator.Cancel
-        function navigator:Cancel()
-            if descAdded then descAdded:Disconnect() end
-            originalCancel(self)
-        end
+        end))
 
-        connection = RunService.Heartbeat:Connect(function(deltaTime)
-            if not getgenv().FishmanState._running then navigator:Cancel() return end
-            if not navigator._isNavigating then
+        connection = getgenv().FishmanState.addConn(RunService.Heartbeat:Connect(function(deltaTime)
+            if not getgenv().FishmanState._running or getgenv().FishmanSession ~= mySession then navigator:Cancel() return end
+            if not navigator._isNavigating or not primaryPart or not primaryPart.Parent then
                 navigator:Cancel()
                 return
             end
@@ -447,13 +561,13 @@ if not isLobby then
                 arrivalDistance = 8 
             end
             
-            local moveDir = directionToTarget.Unit
-            if distToTarget == 0 then moveDir = primaryPart.CFrame.LookVector end
+            local moveDir = safeFlatUnit(directionToTarget, primaryPart.CFrame.LookVector)
             
             local targetVelocity = (moveDir * speed)
             local targetRotation = CFrame.lookAt(currentPos, currentPos + moveDir)
             
-            local lookAheadPos = flatCurrent + (targetVelocity.Unit * 5)
+            local lookAheadDir = safeFlatUnit(targetVelocity, moveDir)
+            local lookAheadPos = flatCurrent + (lookAheadDir * 5)
             local rayOrigin = Vector3.new(lookAheadPos.X, currentPos.Y + 500, lookAheadPos.Z)
             local groundHit = raycastSolid(rayOrigin, Vector3.new(0, -1000, 0), downwardParams)
             
