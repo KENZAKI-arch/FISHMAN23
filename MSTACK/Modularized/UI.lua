@@ -1752,6 +1752,10 @@ getgenv().FishmanState.Tabs.Teleport:AddButton({
             if getgenv().FishmanState.Model.EquipRod then
                 pcall(getgenv().FishmanState.Model.EquipRod)
             end
+        elseif not getgenv().FishmanState.Model.State.isDeepSeaCatcher then
+            if getgenv().FishmanState.Model.AbortActiveFishingCycle then
+                pcall(getgenv().FishmanState.Model.AbortActiveFishingCycle)
+            end
         end
     end })
     getgenv().FishmanState.Tabs.Fishing:AddDropdown("D_BaitType", {
@@ -2092,13 +2096,19 @@ getgenv().FishmanState.Tabs.Teleport:AddButton({
         task.spawn(function()
             if Value then
                 print("triggering title: \"Skilled Fisherman\"")
-                local args = {
-                    "Skilled Fisherman"
-                }
-                game:GetService("ReplicatedStorage"):WaitForChild("Events"):WaitForChild("Titles"):InvokeServer(unpack(args))
+                pcall(function()
+                    local events = game:GetService("ReplicatedStorage"):WaitForChild("Events", 10)
+                    local titles = events and events:WaitForChild("Titles", 10)
+                    if titles then titles:InvokeServer("Skilled Fisherman") end
+                end)
             end
         end)
-        getgenv().FishmanState.Model.State.isDeepSeaCatcher = Value 
+        getgenv().FishmanState.Model.State.isDeepSeaCatcher = Value
+        if not Value and not getgenv().FishmanState.Model.State.isFishing then
+            if getgenv().FishmanState.Model.AbortActiveFishingCycle then
+                pcall(getgenv().FishmanState.Model.AbortActiveFishingCycle)
+            end
+        end
     end })
     
     getgenv().FishmanState.Tabs.Fishing:AddToggle("T_MegStack", { Title = "Megalodon Stack (Wait 10, Kill)", Default = false, Callback = function(Value) 
@@ -2497,8 +2507,11 @@ getgenv().FishmanState.Tabs.Autofarm:AddToggle("T_CyborgAuto", {
                 
             else
                 print("reverting title: \"Skilled Fisherman\"")
-                local args = { "Skilled Fisherman" }
-                game:GetService("ReplicatedStorage"):WaitForChild("Events"):WaitForChild("Titles"):InvokeServer(unpack(args))
+                pcall(function()
+                    local events = game:GetService("ReplicatedStorage"):WaitForChild("Events", 10)
+                    local titles = events and events:WaitForChild("Titles", 10)
+                    if titles then titles:InvokeServer("Skilled Fisherman") end
+                end)
                 
                 -- Restore Megalodon Stack if it was paused by Cyborg Autofarm
                 if getgenv()._CyborgPausedMegStack then
@@ -2511,9 +2524,7 @@ getgenv().FishmanState.Tabs.Autofarm:AddToggle("T_CyborgAuto", {
         end)
 
         if Value and not getgenv().ToggleCyborgAutofarm then
-            pcall(function()
-                loadstring(game:HttpGet("https://raw.githubusercontent.com/KENZAKI-arch/FISHMAN23/refs/heads/main/MSTACK/protov4_nofactory.lua"))()
-            end)
+            loadExternalGitScript("MSTACK/protov4_nofactory.lua", "protov4_nofactory.lua")
             task.wait(0.5)
         end
         if getgenv().ToggleCyborgAutofarm then
@@ -2527,9 +2538,9 @@ getgenv().FishmanState.Tabs.Autofarm:AddButton({
     Title = "Load MeleeFactory",
     Description = "Executes the Melee Factory script.",
     Callback = function()
-        local scriptURL = "https://raw.githubusercontent.com/KENZAKI-arch/FISHMAN23/main/MSTACK/meleefactory.lua?t="..tostring(tick())
-        loadstring(game:HttpGet(scriptURL))()
-        getgenv().FishmanState.Fluent:Notify({ Title = "MeleeFactory Loaded", Content = "MeleeFactory script initialized.", Duration = 3 })
+        if loadExternalGitScript("MSTACK/meleefactory.lua", "meleefactory.lua") then
+            getgenv().FishmanState.Fluent:Notify({ Title = "MeleeFactory Loaded", Content = "MeleeFactory script initialized.", Duration = 3 })
+        end
     end
 })
 
@@ -2537,9 +2548,9 @@ getgenv().FishmanState.Tabs.Autofarm:AddButton({
     Title = "Auto Reroll Skypian",
     Description = "Executes the auto reroll skypian script.",
     Callback = function()
-        local scriptURL = "https://raw.githubusercontent.com/KENZAKI-arch/FISHMAN23/main/MSTACK/auto_reroll_skypian.lua?t="..tostring(tick())
-        loadstring(game:HttpGet(scriptURL))()
-        getgenv().FishmanState.Fluent:Notify({ Title = "Skypian Reroll Loaded", Content = "Auto reroll script initialized.", Duration = 3 })
+        if loadExternalGitScript("MSTACK/auto_reroll_skypian.lua", "auto_reroll_skypian.lua") then
+            getgenv().FishmanState.Fluent:Notify({ Title = "Skypian Reroll Loaded", Content = "Auto reroll script initialized.", Duration = 3 })
+        end
     end
 })
 
@@ -2548,16 +2559,15 @@ getgenv().FishmanState.Tabs.Autofarm:AddButton({
     Description = "Executes the script and queues it for future teleports.",
     Callback = function()
         getgenv().FishmanAllowAutoLoad = true
-        local scriptURL = "https://raw.githubusercontent.com/KENZAKI-arch/FISHMAN23/refs/heads/main/CombinedAutoLoad.lua?t=" .. tostring(tick())
-        
         -- Execute the script. It will automatically queue itself for future teleports.
-        loadstring(game:HttpGet(scriptURL))()
-        
-        getgenv().FishmanState.Fluent:Notify({ Title = "Autofarm Loaded", Content = "Auto-farm initialized and queued.", Duration = 3 })
+        if loadExternalGitScript("CombinedAutoLoad.lua", "CombinedAutoLoad.lua") then
+            getgenv().FishmanState.Fluent:Notify({ Title = "Autofarm Loaded", Content = "Auto-farm initialized and queued.", Duration = 3 })
+        end
     end
 })
 
 local selectedMerchantItems = {}
+local isMerchantBuying = false
 getgenv().FishmanState.Tabs.Autofarm:AddDropdown("D_MerchantItems", {
     Title = "Traveling Merchant Buy List",
     Description = "Select items to auto-buy from the Traveling Merchant.",
@@ -2573,138 +2583,162 @@ getgenv().FishmanState.Tabs.Autofarm:AddButton({
     Title = "Auto-Buy From Traveling Merchant",
     Description = "Opens shop and buys selected items if available.",
     Callback = function()
+        if isLobby then
+            getgenv().FishmanState.Fluent:Notify({ Title = "Error", Content = "Cannot buy from Merchant in Lobby!", Duration = 3 })
+            return
+        end
+        if isMerchantBuying then
+            getgenv().FishmanState.Fluent:Notify({ Title = "Merchant Auto-Buy", Content = "Already running Merchant Auto-Buy!", Duration = 3 })
+            return
+        end
         task.spawn(function()
-            print("[Logic] Searching for Merchant location...")
-            local targetPos = nil
-            
-            local guider = game:GetService("ReplicatedStorage"):FindFirstChild("CompassGuider")
-            if guider then
-                for _, child in ipairs(guider:GetChildren()) do
-                    if string.find(string.lower(child.Name), "merchant") then
-                        if typeof(child.Value) == "Vector3" then
-                            targetPos = child.Value
-                            print("[Logic] Found Merchant in CompassGuider at: ", targetPos)
+            isMerchantBuying = true
+            local bv = nil
+            local merchantCharParts = {}
+            local ok, runErr = pcall(function()
+                -- Build normalized item list supporting both Multi-Dropdown arrays and boolean maps
+                local itemsToBuy = {}
+                if type(selectedMerchantItems) == "table" then
+                    for k, v in pairs(selectedMerchantItems) do
+                        if type(k) == "number" and type(v) == "string" and v ~= "" then
+                            table.insert(itemsToBuy, v)
+                        elseif type(k) == "string" and v == true then
+                            table.insert(itemsToBuy, k)
+                        end
+                    end
+                end
+                if #itemsToBuy == 0 then
+                    if getgenv().FishmanState.Fluent then
+                        getgenv().FishmanState.Fluent:Notify({ Title = "Merchant Auto-Buy", Content = "Please select at least one item in the Buy List first!", Duration = 3 })
+                    end
+                    return
+                end
+
+                print("[Logic] Searching for Merchant location...")
+                local targetPos = nil
+                
+                local guider = game:GetService("ReplicatedStorage"):FindFirstChild("CompassGuider")
+                if guider then
+                    for _, child in ipairs(guider:GetChildren()) do
+                        if string.find(string.lower(child.Name), "merchant", 1, true) then
+                            if typeof(child.Value) == "Vector3" then
+                                targetPos = child.Value
+                                print("[Logic] Found Merchant in CompassGuider at: ", targetPos)
+                                break
+                            end
+                        end
+                    end
+                end
+                
+                if not targetPos then
+                    local npcsFolder = workspace:FindFirstChild("NPCs")
+                    local searchScope = npcsFolder and npcsFolder:GetChildren() or workspace:GetDescendants()
+                    for _, obj in ipairs(searchScope) do
+                        if obj:IsA("Model") and string.find(string.lower(obj.Name), "merchant", 1, true) and obj:FindFirstChild("HumanoidRootPart") then
+                            targetPos = obj.HumanoidRootPart.Position
+                            print("[Logic] Found Merchant Model in Workspace at: ", targetPos)
                             break
                         end
                     end
                 end
-            end
-            
-            if not targetPos then
-                local npcsFolder = workspace:FindFirstChild("NPCs")
-                local searchScope = npcsFolder and npcsFolder:GetChildren() or workspace:GetDescendants()
-                for _, obj in ipairs(searchScope) do
-                    if obj:IsA("Model") and string.find(string.lower(obj.Name), "merchant") and obj:FindFirstChild("HumanoidRootPart") then
-                        targetPos = obj.HumanoidRootPart.Position
-                        print("[Logic] Found Merchant Model in Workspace at: ", targetPos)
-                        break
-                    end
-                end
-            end
-            
-            if targetPos then
-                if getgenv().FishmanState.Fluent then getgenv().FishmanState.Fluent:Notify({ Title = "Merchant Auto-Buy", Content = "Pathfinding to Merchant...", Duration = 3 }) end
-                print("[Logic] Pathfinding to Merchant...")
-                local hrp = game:GetService("Players").LocalPlayer.Character and game:GetService("Players").LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-                if hrp then
-                    local PathfindingService = game:GetService("PathfindingService")
-                    local path = PathfindingService:CreatePath({
-                        AgentRadius = 3,
-                        AgentHeight = 5,
-                        AgentCanJump = true,
-                        WaypointSpacing = 4,
-                        Costs = { Water = 20 }
-                    })
-                    
-                    local success, err = pcall(function()
-                        path:ComputeAsync(hrp.Position, targetPos)
-                    end)
-                    
-                    if success and path.Status == Enum.PathStatus.Success then
-                        local waypoints = path:GetWaypoints()
-                        local bv = hrp:FindFirstChild("MerchantAntiGravity") or Instance.new("BodyVelocity")
-                        bv.Name = "MerchantAntiGravity"
-                        bv.MaxForce = Vector3.new(9e9, 9e9, 9e9)
-                        bv.Velocity = Vector3.new(0, 0, 0)
-                        bv.Parent = hrp
+                
+                if targetPos then
+                    if getgenv().FishmanState.Fluent then getgenv().FishmanState.Fluent:Notify({ Title = "Merchant Auto-Buy", Content = "Pathfinding to Merchant...", Duration = 3 }) end
+                    print("[Logic] Pathfinding to Merchant...")
+                    local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+                    if hrp then
+                        local PathfindingService = game:GetService("PathfindingService")
+                        local path = PathfindingService:CreatePath({
+                            AgentRadius = 3,
+                            AgentHeight = 5,
+                            AgentCanJump = true,
+                            WaypointSpacing = 4,
+                            Costs = { Water = 20 }
+                        })
                         
-                        local merchantCharParts = {}
-                        if hrp.Parent then
-                            for _, part in ipairs(hrp.Parent:GetDescendants()) do
-                                if part:IsA("BasePart") then table.insert(merchantCharParts, part) end
-                            end
-                        end
-
-                        for i, waypoint in ipairs(waypoints) do
-                            if not getgenv().FishmanState._running then break end
-                            local wpPos = waypoint.Position
-                            wpPos = wpPos + Vector3.new(0, 5, 0)
+                        local success = pcall(function()
+                            path:ComputeAsync(hrp.Position, targetPos)
+                        end)
+                        
+                        if success and path.Status == Enum.PathStatus.Success then
+                            local waypoints = path:GetWaypoints()
+                            bv = hrp:FindFirstChild("MerchantAntiGravity") or Instance.new("BodyVelocity")
+                            bv.Name = "MerchantAntiGravity"
+                            bv.MaxForce = Vector3.new(9e9, 9e9, 9e9)
+                            bv.Velocity = Vector3.zero
+                            bv.Parent = hrp
                             
-                            local stuckTimer = 0
-                            local lastDist = (hrp.Position - wpPos).Magnitude
-                            
-                            while getgenv().FishmanSession == mySession and getgenv().FishmanState._running and hrp.Parent do
-                                local dist = (hrp.Position - wpPos).Magnitude
-                                if dist <= 3 then break end
-                                
-                                local dt = task.wait()
-                                
-                                if lastDist - dist < 0.1 then
-                                    stuckTimer = stuckTimer + dt
-                                else
-                                    stuckTimer = 0
-                                    lastDist = dist
+                            if hrp.Parent then
+                                for _, part in ipairs(hrp.Parent:GetDescendants()) do
+                                    if part:IsA("BasePart") then table.insert(merchantCharParts, part) end
                                 end
+                            end
+
+                            for _, waypoint in ipairs(waypoints) do
+                                if not getgenv().FishmanState._running or getgenv().FishmanState._isEmergencyPaused or getgenv().FishmanSession ~= mySession then break end
+                                local wpPos = waypoint.Position + Vector3.new(0, 5, 0)
                                 
-                                if stuckTimer > 0.5 then
-                                    for _, part in ipairs(merchantCharParts) do
-                                        if part.Parent and part.CanCollide then
-                                            part.CanCollide = false
+                                local stuckTimer = 0
+                                local lastDist = (hrp.Position - wpPos).Magnitude
+                                
+                                while getgenv().FishmanSession == mySession and getgenv().FishmanState._running and not getgenv().FishmanState._isEmergencyPaused and hrp.Parent do
+                                    local dist = (hrp.Position - wpPos).Magnitude
+                                    if dist <= 3 then break end
+                                    
+                                    local dt = task.wait()
+                                    
+                                    if lastDist - dist < 0.1 then
+                                        stuckTimer = stuckTimer + dt
+                                    else
+                                        stuckTimer = 0
+                                        lastDist = dist
+                                    end
+                                    
+                                    if stuckTimer > 0.5 then
+                                        for _, part in ipairs(merchantCharParts) do
+                                            if part.Parent and part.CanCollide then
+                                                part.CanCollide = false
+                                            end
                                         end
                                     end
+                                    
+                                    local flySpeed = 50
+                                    local lerpAlpha = math.clamp((flySpeed * dt) / dist, 0, 1)
+                                    local lookAtCFrame = (dist > 0.1) and CFrame.lookAt(hrp.Position, wpPos) or hrp.CFrame
+                                    
+                                    hrp.CFrame = hrp.CFrame:Lerp(CFrame.new(wpPos) * lookAtCFrame.Rotation, lerpAlpha)
+                                    hrp.AssemblyLinearVelocity = Vector3.zero
+                                    hrp.AssemblyAngularVelocity = Vector3.zero
                                 end
-                                
-                                local flySpeed = 50
-                                local lerpAlpha = math.clamp((flySpeed * dt) / dist, 0, 1)
-                                
-                                local lookAtCFrame
-                                if dist > 0.1 then
-                                    lookAtCFrame = CFrame.lookAt(hrp.Position, wpPos)
-                                else
-                                    lookAtCFrame = hrp.CFrame
-                                end
-                                
-                                hrp.CFrame = hrp.CFrame:Lerp(CFrame.new(wpPos) * lookAtCFrame.Rotation, lerpAlpha)
-                                hrp.Velocity = Vector3.new(0, 0, 0)
-                                hrp.RotVelocity = Vector3.new(0, 0, 0)
                             end
+                            print("[Logic] Arrived at Merchant!")
+                        else
+                            print("[Logic] Failed to compute path. Attempting fallback bypass...")
                         end
-                        if bv then bv:Destroy() end
-                        print("[Logic] Arrived at Merchant!")
-                    else
-                        print("[Logic] Failed to compute path. Attempting fallback bypass...")
                     end
+                else
+                    print("[Logic] Could not locate Traveling Merchant. Trying remote anyway.")
                 end
-            else
-                print("[Logic] Could not locate Traveling Merchant. Trying remote anyway.")
-            end
 
-            print("[Logic] Opening Traveling Merchant Shop...")
-            local openArgs = { [1] = "OpenShop" }
-            pcall(function()
-                game:GetService("ReplicatedStorage"):WaitForChild("Events", 5):WaitForChild("TravelingMerchentRemote", 5):InvokeServer(unpack(openArgs))
-            end)
-            
-            task.wait(1)
-            
-            local playerGui = game:GetService("Players").LocalPlayer:WaitForChild("PlayerGui")
-            local redeemables = playerGui:FindFirstChild("MerchentShop") and 
-                                playerGui.MerchentShop:FindFirstChild("Main") and 
-                                playerGui.MerchentShop.Main:FindFirstChild("List") and 
-                                playerGui.MerchentShop.Main.List:FindFirstChild("Redeemables")
+                if not getgenv().FishmanState._running or getgenv().FishmanState._isEmergencyPaused then return end
 
-            for itemName, isSelected in pairs(selectedMerchantItems) do
-                if isSelected then
+                print("[Logic] Opening Traveling Merchant Shop...")
+                local events = ReplicatedStorage:WaitForChild("Events", 5)
+                local merchantRemote = events and events:WaitForChild("TravelingMerchentRemote", 5)
+                if merchantRemote then
+                    pcall(function() merchantRemote:InvokeServer("OpenShop") end)
+                end
+                
+                task.wait(1)
+                
+                local playerGui = LocalPlayer:WaitForChild("PlayerGui", 5)
+                local redeemables = playerGui and playerGui:FindFirstChild("MerchentShop") and 
+                                    playerGui.MerchentShop:FindFirstChild("Main") and 
+                                    playerGui.MerchentShop.Main:FindFirstChild("List") and 
+                                    playerGui.MerchentShop.Main.List:FindFirstChild("Redeemables")
+
+                for _, itemName in ipairs(itemsToBuy) do
+                    if not getgenv().FishmanState._running or getgenv().FishmanState._isEmergencyPaused then break end
                     local hasItem = true
                     if redeemables then
                         hasItem = redeemables:FindFirstChild(itemName) ~= nil
@@ -2712,17 +2746,27 @@ getgenv().FishmanState.Tabs.Autofarm:AddButton({
                     
                     if hasItem then
                         print("[Logic] Buying Item: " .. tostring(itemName))
-                        local buyArgs = { itemName }
-                        pcall(function()
-                            game:GetService("ReplicatedStorage"):WaitForChild("Events"):WaitForChild("TravelingMerchentRemote"):InvokeServer(unpack(buyArgs))
-                        end)
+                        if merchantRemote then
+                            pcall(function() merchantRemote:InvokeServer(itemName) end)
+                        end
                         task.wait(0.5)
                     else
                         print("[Logic] Item not found in shop: " .. tostring(itemName))
                     end
                 end
+                if getgenv().FishmanState.Fluent then getgenv().FishmanState.Fluent:Notify({ Title = "Merchant Auto-Buy", Content = "Finished purchasing selected items.", Duration = 3 }) end
+            end)
+
+            if bv and bv.Parent then pcall(function() bv:Destroy() end) end
+            for _, p in ipairs(merchantCharParts) do
+                if p and p.Parent and (p.Name == "UpperTorso" or p.Name == "LowerTorso" or p.Name == "Torso" or p.Name == "Head") then
+                    p.CanCollide = true
+                end
             end
-            if getgenv().FishmanState.Fluent then getgenv().FishmanState.Fluent:Notify({ Title = "Merchant Auto-Buy", Content = "Finished purchasing selected items.", Duration = 3 }) end
+            isMerchantBuying = false
+            if not ok then
+                warn("[Merchant Auto-Buy] Error: " .. tostring(runErr))
+            end
         end)
     end
 })
@@ -2954,11 +2998,14 @@ local savedState = {}
 
 getgenv().FishmanState.addConn(UserInputService.InputBegan:Connect(function(input, gameProcessed)
     getgenv().FishmanState.secondsSinceLastInput = 0
-    if gameProcessed then return end
+    if gameProcessed or isAnyTextBoxFocused() then return end
     
     if input.KeyCode == Enum.KeyCode.F then
         isPaused = not isPaused
+        getgenv().FishmanState._isEmergencyPaused = isPaused
         if isPaused then
+            getgenv()._cancelStoreFruits = true
+            getgenv()._cancelDropFruits = true
             getgenv().FishmanState.Fluent:Notify({ Title = "🛑 Emergency Stop", Content = "Script paused! Press F again to resume.", Duration = 5 })
             
             -- Stop Auto Start state (AFK Mode)
@@ -3025,6 +3072,8 @@ getgenv().FishmanState.addConn(UserInputService.InputBegan:Connect(function(inpu
                 end
 
                 -- Abort actions
+                if getgenv().FishmanState.Model.AbortActiveFishingCycle then pcall(getgenv().FishmanState.Model.AbortActiveFishingCycle) end
+                if getgenv().FishmanState.Model.StopMovingToFishingSpot then pcall(getgenv().FishmanState.Model.StopMovingToFishingSpot) end
                 if getgenv().FishmanState.Model.DisableFlight then pcall(getgenv().FishmanState.Model.DisableFlight) end
                 if getgenv().FishmanState.Model.UnequipRod then pcall(getgenv().FishmanState.Model.UnequipRod) end
                 if getgenv().FishmanState.Model.State.activeNavigation and getgenv().FishmanState.Model.State.activeNavigation._isNavigating then
