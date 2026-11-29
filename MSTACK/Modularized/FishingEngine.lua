@@ -258,6 +258,9 @@ if not isLobby then
                     if getgenv().FishmanState.Model and getgenv().FishmanState.Model.CheckInventory then
                         getgenv().FishmanState.Model.CheckInventory()
                     end
+                    if getgenv().FishmanState.BroadcastFleetSnapshot then
+                        task.defer(getgenv().FishmanState.BroadcastFleetSnapshot, false)
+                    end
                 end))
             end
         end
@@ -2640,6 +2643,9 @@ getgenv().FishmanState.ShutdownEverything = function()
     getgenv().FishmanState._running = false
     getgenv().FishmanSession = (getgenv().FishmanSession or 0) + 1
     getgenv().FishmanLoaderLastExecuted = nil
+    if getgenv().FishmanState.BroadcastFleetSnapshot then
+        pcall(getgenv().FishmanState.BroadcastFleetSnapshot, true)
+    end
     if getgenv().FishmanState.SaveConfig then
         pcall(getgenv().FishmanState.SaveConfig)
     end
@@ -2689,12 +2695,46 @@ end
 env.Fishman_StopPrevious = getgenv().FishmanState.ShutdownEverything
 
 getgenv().FishmanState.targetFruits = {
-    "Dragon", "Venom", "Mochi", "Soul", "Pika", "Buddha", "Magu", "Goro", "Goru", "Gura",
-    "Hie", "Kage", "Mera", "Tori", "Pteranodon", "Smoke", "Yami", "Suna", "Yuki", "Ope", "Zushi", "Ito", "Paw"
+    "Leopard", "Dragon", "Venom", "Mochi", "Soul", "Ope", "Buddha", "Tori", "Pteranodon",
+    "Pika", "Magu", "Goro", "Goru", "Gura", "Mera", "Hie", "Yuki", "Kage", "Yami",
+    "Suna", "Zushi", "Ito", "Paw", "Biscuit", "Smoke"
 }
 
+-- Dynamically sync any new Mythical/Legendary fruits from ReplicatedStorage.Modules.ToolDesc.Fruits
+task.spawn(function()
+    pcall(function()
+        local modules = ReplicatedStorage:WaitForChild("Modules", 15)
+        local toolDesc = modules and modules:WaitForChild("ToolDesc", 15)
+        local fruitsFolder = toolDesc and toolDesc:WaitForChild("Fruits", 15)
+        if fruitsFolder then
+            for _, tierName in ipairs({ "Mythical", "Legendary" }) do
+                local tierFolder = fruitsFolder:FindFirstChild(tierName)
+                if tierFolder then
+                    for _, item in ipairs(tierFolder:GetChildren()) do
+                        if not table.find(getgenv().FishmanState.targetFruits, item.Name) then
+                            table.insert(getgenv().FishmanState.targetFruits, item.Name)
+                        end
+                    end
+                end
+            end
+        end
+    end)
+end)
+
 getgenv().FishmanState.trackedItems = {
-    "Legendary Fruit Chest"
+    "Mythical Fruit Chest",
+    "Legendary Fruit Chest",
+    "Prestige Fruitbag",
+    "Fruit Bag",
+    "Dark Root",
+    "SP Reset Essence",
+    "World Scroll",
+    "Hoverboard",
+    "Merchants Banana Rod",
+    "Lovestruck Rod",
+    "Devil Fruit Rod",
+    "Angler Rod",
+    "Jack-O'Rod"
 }
 
 local function matchSpecialFruit(tool, fruitList)
@@ -2889,19 +2929,32 @@ getgenv().FishmanState.checkFruits = function(fruitList)
 end
 
 getgenv().FishmanState.isFruitAlreadyStored = function(fruitName)
+    local fruitLower = string.lower(tostring(fruitName or ""))
+    if fruitLower == "" then return false end
+
+    local invData = getgenv().FishmanState.Model and getgenv().FishmanState.Model.GetInventoryData and getgenv().FishmanState.Model.GetInventoryData()
+    if type(invData) == "table" then
+        local hasPrestigeBag = (tonumber(invData["Prestige Fruitbag"]) or (invData["Prestige Fruitbag"] == true and 1) or 0) > 0
+        local maxAllowed = hasPrestigeBag and 2 or 1
+        local storedCount = 0
+        for itemKey, itemVal in pairs(invData) do
+            if type(itemKey) == "string" and isStoredFruitKey(string.lower(itemKey), fruitLower) then
+                local c = (type(itemVal) == "number" and itemVal) or (itemVal == true and 1) or tonumber(itemVal) or 0
+                storedCount += c
+            end
+        end
+        return storedCount >= maxAllowed
+    end
+
     local pGui = LocalPlayer:FindFirstChild("PlayerGui")
-    if not pGui then return false end
-    local invGui = pGui:FindFirstChild("Inventory")
-    if not invGui then return false end
-    local main = invGui:FindFirstChild("Main")
-    if not main then return false end
-    local inv = main:FindFirstChild("Inventory")
-    if not inv then return false end
-    local list = inv:FindFirstChild("List")
+    local invGui = pGui and pGui:FindFirstChild("Inventory")
+    local main = invGui and invGui:FindFirstChild("Main")
+    local inv = main and main:FindFirstChild("Inventory")
+    local list = inv and inv:FindFirstChild("List")
     if not list then return false end
 
     for _, child in ipairs(list:GetChildren()) do
-        if string.find(string.lower(child.Name), string.lower(fruitName)) then
+        if string.find(string.lower(child.Name), fruitLower, 1, true) then
             return true
         end
     end
