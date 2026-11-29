@@ -641,7 +641,7 @@ if not isLobby then
             
             bv.Velocity = targetVelocity
             bg.CFrame = targetRotation
-        end)
+        end))
         
         return navigator
     end
