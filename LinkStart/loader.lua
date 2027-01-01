@@ -31,8 +31,17 @@ local BRANCH = "main"
 local FILE_PATH = "LinkStart/link_start_aio.lua"
 local CACHE_FILE = "_link_start_aio.lua"
 
--- Instant load: fetch raw branch directly with cache-buster (no extra GitHub API round-trip)
+-- Resolve latest commit SHA so GitHub raw CDN never serves a stale cached script
 local ref = BRANCH
+local okApi, apiBody = pcall(function()
+	return game:HttpGet("https://api.github.com/repos/" .. REPO .. "/commits/" .. BRANCH .. "?t=" .. tostring(os.time()))
+end)
+if okApi and typeof(apiBody) == "string" then
+	local sha = apiBody:match('"sha"%s*:%s*"([a-f0-9]+)"')
+	if sha then
+		ref = sha
+	end
+end
 
 local rawUrl = "https://raw.githubusercontent.com/" .. REPO .. "/" .. ref .. "/" .. FILE_PATH
 print("[LinkStart Loader] Fetching " .. FILE_PATH .. " @ " .. ref:sub(1, 7) .. "...")
@@ -48,7 +57,7 @@ for attempt = 1, 3 do
 	end
 	warn(string.format("[LinkStart Loader] Attempt %d/3 failed: %s", attempt, tostring(res):sub(1, 120)))
 	if attempt < 3 then
-		task.wait(0.25)
+		task.wait(0.6)
 	end
 end
 
