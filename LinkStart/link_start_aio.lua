@@ -203,8 +203,6 @@ local State = {
 	MerchantESP = false,
 	BagESP = true,
 	PlayerESP = false,
-	NoFog = true,
-	FogBackup = nil,
 	Fullbright = true,
 	FullbrightBackup = nil,
 	AutoGather = false,
@@ -350,7 +348,7 @@ local SAVED_STATE_KEYS = {
 	"AutoDodgeUnblockable", "AutoDodgeFallback", "AutoClash", "AutoClashSkill",
 	"VulnerableESP", "PostureESP", "NaturalSafeguards",
 	"OreESP", "AllNodesESP", "MobESP", "MerchantESP", "BagESP", "PlayerESP",
-	"NoFog", "Fullbright", "AutoGather", "AutoStartGather", "AutoFish", "AutoSellFish", "AutoBuyColDrops", "FishReelMode",
+	"Fullbright", "AutoGather", "AutoStartGather", "AutoFish", "AutoSellFish", "AutoBuyColDrops", "FishReelMode",
 	"KillAura", "AntiAFK", "SafeNoclip", "FishPanic", "FishPanicHop",
 	"FishPanicRange", "SafeSpeedMult", "OreFilter",
 	"ShowMinimap", "MapZoomIdx", "MapRotate", "MapLandmarks",
@@ -3369,60 +3367,6 @@ track(UserInputService.InputEnded:Connect(function(input)
 	end
 end))
 
-local function applyNoFog(on)
-	if on then
-		if not State.FogBackup then
-			local atms = {}
-			for _, child in ipairs(Lighting:GetChildren()) do
-				if child:IsA("Atmosphere") then
-					atms[child] = { Density = child.Density, Haze = child.Haze, Glare = child.Glare }
-				end
-			end
-			State.FogBackup = {
-				FogStart = Lighting.FogStart,
-				FogEnd = Lighting.FogEnd,
-				Atms = atms,
-			}
-		end
-		if Lighting.FogStart < 1e5 then
-			pcall(function() Lighting.FogStart = 1e5 end)
-		end
-		if Lighting.FogEnd < 1e6 then
-			pcall(function() Lighting.FogEnd = 1e6 end)
-		end
-		for _, child in ipairs(Lighting:GetChildren()) do
-			if child:IsA("Atmosphere") then
-				if not State.FogBackup.Atms[child] then
-					State.FogBackup.Atms[child] = { Density = child.Density, Haze = child.Haze, Glare = child.Glare }
-				end
-				if child.Density ~= 0 or child.Haze ~= 0 or child.Glare ~= 0 then
-					pcall(function()
-						child.Density = 0
-						child.Haze = 0
-						child.Glare = 0
-					end)
-				end
-			end
-		end
-	elseif State.FogBackup then
-		local bk = State.FogBackup
-		State.FogBackup = nil
-		pcall(function()
-			Lighting.FogStart = bk.FogStart
-			Lighting.FogEnd = bk.FogEnd
-		end)
-		for atm, vals in pairs(bk.Atms) do
-			if atm and atm.Parent then
-				pcall(function()
-					atm.Density = vals.Density
-					atm.Haze = vals.Haze
-					atm.Glare = vals.Glare
-				end)
-			end
-		end
-	end
-end
-
 local function clearRedPlayerHighlights()
 	for m, hl in pairs(State.RedPlayerHighlights) do
 		State.RedPlayerHighlights[m] = nil
@@ -3494,10 +3438,7 @@ local function applyFullbright(on)
 	end
 end
 
-addToggleBtn(Pages.Progress, 476, "NoFog", "No Fog", Color3.fromRGB(65, 170, 185), function(on)
-	applyNoFog(on)
-end)
-addToggleBtn(Pages.Progress, 505, "Fullbright", "Fullbright", Color3.fromRGB(235, 195, 70), function(on)
+addToggleBtn(Pages.Progress, 476, "Fullbright", "Fullbright", Color3.fromRGB(235, 195, 70), function(on)
 	applyFullbright(on)
 end)
 
@@ -3610,7 +3551,6 @@ end)
 if State.DisableRendering then
 	applyDisableRendering(true)
 end
-if State.NoFog then applyNoFog(true) end
 if State.Fullbright then applyFullbright(true) end
 
 do
@@ -8677,9 +8617,6 @@ track(RunService.RenderStepped:Connect(function()
 	end
 
 	-- 2. Block Release
-	if State.NoFog then
-		applyNoFog(true)
-	end
 	if State.Fullbright then
 		applyFullbright(true)
 	end
@@ -9903,10 +9840,6 @@ track(RunService.RenderStepped:Connect(function()
 			end
 		end
 
-		if State.NoFog then
-			applyNoFog(true)
-		end
-
 		if State.PlayerESP then
 			local seenRedPlayers = {}
 			for _, plr in ipairs(Players:GetPlayers()) do
@@ -10088,7 +10021,6 @@ getgenv().__LINK_START_AIO_CLEANUP = function()
 	if State._labStopAutoRun then pcall(State._labStopAutoRun, "Unloaded") end
 	saveOreMemory(true)
 	applyDisableRendering(false)
-	applyNoFog(false)
 	applyFullbright(false)
 	restoreNoclippedWorldParts()
 	setM1Paused(false)
