@@ -8384,6 +8384,22 @@ do
 		local ok, errMsg = pcall(function() return GuiService:GetErrorMessage() end)
 		if ok and typeof(errMsg) == "string" and errMsg ~= "" then
 			logBanWatch("KICK/ERR", errMsg)
+			-- Auto-Rejoin on disconnect / same-account launched / game kick (skips teleports & bans)
+			local low = errMsg:lower()
+			local isTeleportMsg = low:find("clientinitiated", 1, true) or low:find("teleport", 1, true)
+			local isBan = low:find("ban", 1, true) or low:find("exploit", 1, true)
+			if not isTeleportMsg and not isBan and not State._rejoinQueued then
+				State._rejoinQueued = true
+				local sameAcct = low:find("same account", 1, true) or low:find("different device", 1, true)
+				local delaySec = sameAcct and 30 or 5
+				warn(string.format("[LinkStartAIO] Auto-Rejoin in %ds (%s)", delaySec, errMsg:sub(1, 80)))
+				task.delay(delaySec, function()
+					for _ = 1, 20 do
+						pcall(function() TeleportService:Teleport(game.PlaceId, LocalPlayer) end)
+						task.wait(12)
+					end
+				end)
+			end
 		end
 	end))
 	-- No __namecall / metamethod hooking (NamecallWatch.client.luau actively probes __namecall every 5s).
@@ -8898,7 +8914,7 @@ track(RunService.RenderStepped:Connect(function(frameDt)
 			end
 		end
 
-		if State.FishPanicHop and State.FishPanicWantHop and not inAnyCombat then
+		if State.FishPanicHop and State.FishPanicWantHop and not inAnyCombat and (now - (State.ServerJoinedAt or 0)) >= 45 then
 			if (now - (State.FishPanicLastHopAt or 0)) >= 15 then
 				State.FishPanicLastHopAt = now
 				State.FishPanicWantHop = false
