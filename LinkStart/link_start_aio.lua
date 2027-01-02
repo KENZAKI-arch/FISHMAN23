@@ -187,6 +187,7 @@ local State = {
 	-- Combat toggles
 	ShowZones = true,
 	AutoBlock = true,
+	IgnorePlayerParry = false,
 	AutoAttack = false,
 	AutoSkillParry = false,
 	AutoDodgeUnblockable = true,
@@ -232,7 +233,8 @@ local State = {
 	MapMobs = false,
 	MapOres = false,
 	StaffAutoLeave = true,
-	AutoHop4H = false,
+	AutoHop4H = true,
+	FishHopBudgetSec = math.random(2100, 2880), -- 35m..48m randomized per server
 	AutoStatus3H = true,
 	LastAutoStatusUnix = 0,
 	DisableRendering = false,
@@ -344,7 +346,7 @@ end
 local LEGACY_SETTINGS_FILE = "link_start_aio_settings.json"
 local SETTINGS_FILE = "link_start_aio_settings_" .. tostring(LocalPlayer.UserId) .. ".json"
 local SAVED_STATE_KEYS = {
-	"ShowZones", "AutoBlock", "AutoAttack", "AutoSkillParry",
+	"ShowZones", "AutoBlock", "IgnorePlayerParry", "AutoAttack", "AutoSkillParry",
 	"AutoDodgeUnblockable", "AutoDodgeFallback", "AutoClash", "AutoClashSkill",
 	"VulnerableESP", "PostureESP", "NaturalSafeguards",
 	"OreESP", "AllNodesESP", "MobESP", "MerchantESP", "BagESP", "PlayerESP",
@@ -1453,8 +1455,17 @@ local function tryCastFishNow(now, allowFallbackPress)
 				end)
 			end
 		end
+		-- Subtle spatial jitter (+-1.6 studs) so casts don't hit the exact same Vector3 every time
+		local castPt = bestPt
+		local jx = (math.random() * 2 - 1) * 1.6
+		local jz = (math.random() * 2 - 1) * 1.6
+		local cand = Vector3.new(bestPt.X + jx, bestPt.Y, bestPt.Z + jz)
+		local candDist = Vector2.new(cand.X - hrpPos.X, cand.Z - hrpPos.Z).Magnitude
+		if candDist >= 5.5 and candDist <= 28.5 then
+			castPt = cand
+		end
 		pcall(function()
-			LifeSkillRequest:FireServer("Cast", bestPt)
+			LifeSkillRequest:FireServer("Cast", castPt)
 		end)
 		State.FishPhase = "wait"
 		State.LastFishEventAt = now
@@ -2609,7 +2620,8 @@ track(CombatEvent.OnClientEvent:Connect(function(ev, a1, a2, a3, a4, a5, a6)
 				z.expireAt = math.max(z.expireAt, z.impactAt + 0.45)
 				return
 			end
-			if z and not z.blocked and (State.AutoBlock or State.AutoDodgeUnblockable or State.AutoDodgeFallback or (State.AutoSkillParry and isSkillZoneLabel(z.label))) then
+			local skipPlrRel = State.IgnorePlayerParry and z and (z.isRealPlayer == true or (typeof(a1) == "Instance" and a1:IsA("Model") and Players:GetPlayerFromCharacter(a1) ~= nil))
+			if z and not z.blocked and not skipPlrRel and (State.AutoBlock or State.AutoDodgeUnblockable or State.AutoDodgeFallback or (State.AutoSkillParry and isSkillZoneLabel(z.label))) then
 				local myHRP = getHRP()
 				local cf = resolveCFrame(a1)
 				if myHRP and cf then
@@ -2691,8 +2703,11 @@ end))
 
 -- Ranged Projectile Hook
 if RangedEvent and RangedEvent:IsA("RemoteEvent") then
-	track(RangedEvent.OnClientEvent:Connect(function(ev, _, origin, vel)
+	track(RangedEvent.OnClientEvent:Connect(function(ev, shooter, origin, vel)
 		if State.Destroyed or ev ~= "Shot" or not (State.AutoBlock or State.AutoDodgeFallback) then
+			return
+		end
+		if State.IgnorePlayerParry and typeof(shooter) == "Instance" and shooter:IsA("Model") and Players:GetPlayerFromCharacter(shooter) ~= nil then
 			return
 		end
 		if typeof(origin) ~= "Vector3" or typeof(vel) ~= "Vector3" or vel.Magnitude < 1 then
@@ -2771,14 +2786,23 @@ track(LifeSkillEvent.OnClientEvent:Connect(function(ev, arg1, ...)
 		State.LastFishEventAt = nowEv
 	elseif ev == "Bite" then
 		cancelPending("AutoFishRecast")
+		cancelPending("AutoFishHook")
 		State.FishBreakUntil = 0
 		State.FishPhase = "bite"
 		State.LastFishEventAt = os.clock()
 		if State.AutoFish then
-			pcall(function() LifeSkillRequest:FireServer("Hook") end)
+			-- Randomized human reaction delay (180-390ms) to avoid 0ms server-side Bite->Hook bot detection
+			local hookDelay = 0.18 + math.random() * 0.21
+			State.PendingTimers["AutoFishHook"] = task.delay(hookDelay, function()
+				State.PendingTimers["AutoFishHook"] = nil
+				if not State.Destroyed and State.AutoFish and State.FishPhase == "bite" then
+					pcall(function() LifeSkillRequest:FireServer("Hook") end)
+				end
+			end)
 		end
 	elseif ev == "Hooked" then
 		cancelPending("AutoFishRecast")
+		cancelPending("AutoFishHook")
 		State.FishBreakUntil = 0
 		local nowEv = os.clock()
 		State.FishPhase = "hooked"
@@ -2815,11 +2839,12 @@ track(LifeSkillEvent.OnClientEvent:Connect(function(ev, arg1, ...)
 			State.SessionFishCaught = (State.SessionFishCaught or 0) + 1
 		end
 		if State.AutoFish then
+			cancelPending("AutoFishHook")
 			setReelMouse(false)
 			if ev == "Caught" then
-				scheduleInstantRecast(0.03)
+				scheduleInstantRecast(0.38 + math.random() * 0.54)
 			elseif ev == "Stop" or ev == "Lost" or ev == "Cancel" then
-				scheduleInstantRecast(0.08)
+				scheduleInstantRecast(0.45 + math.random() * 0.55)
 			end
 		end
 	end
@@ -3071,6 +3096,7 @@ addToggleBtn(Pages.Combat, 348, "SafeNoclip", "Safe Noclip [F5]", Color3.fromRGB
 	refreshAllButtons()
 end)
 addToggleBtn(Pages.Combat, 377, "AutoAttack", "Smart Auto M1 (Pauses on Threat)", Color3.fromRGB(220, 95, 45))
+addToggleBtn(Pages.Combat, 406, "IgnorePlayerParry", "Disable Player Parry", Color3.fromRGB(165, 90, 50))
 
 -- PAGE 2: PROGRESSION
 local SearchBox = Instance.new("TextBox")
@@ -3163,6 +3189,10 @@ State._setAutoFish = function(on)
 	if State.AutoFish then
 		State.FishPanic = true
 		State.FishPanicHop = true
+		State.AutoHop4H = true
+		if not State.FishHopBudgetSec or State.FishHopBudgetSec < 1800 then
+			State.FishHopBudgetSec = math.random(2100, 2880)
+		end
 		State.AutoFishResumeAt = 0
 		refreshAllButtons()
 		resolveFishStateTbl(false)
@@ -3945,7 +3975,7 @@ local HRC = Instance.new("UICorner")
 HRC.CornerRadius = UDim.new(0, 5)
 HRC.Parent = HopRandBtn
 
-addToggleBtn(Pages.Map, 358, "AutoHop4H", "Auto-Hop Every 4 Hours", Color3.fromRGB(55, 145, 185))
+addToggleBtn(Pages.Map, 358, "AutoHop4H", "Auto-Hop 35-48m (Fishing)", Color3.fromRGB(55, 145, 185))
 
 -- Discord Webhook Alert + Bot Command Listener (!status / !bag / !hop / !fish)
 do
@@ -6154,7 +6184,7 @@ end)()
 		end
 	end
 
-	local function collectSellableFishUids()
+	local function collectSellableFishPlan(keepCount)
 		ensureSellTables()
 		if not (_invStateMod and typeof(_invStateMod.items) == "table" and fishDropSet) then
 			return {}
@@ -6162,7 +6192,7 @@ end)()
 		local itemsTbl = ensureItemDataLoaded()
 		local isEqFn = typeof(_invStateMod.isEquipped) == "function" and _invStateMod.isEquipped or nil
 		local seenId = {}
-		local uids = {}
+		local entries = {}
 		for _, it in ipairs(_invStateMod.items) do
 			if typeof(it) == "table" and typeof(it.id) == "string" and typeof(it.uid) == "string" then
 				if fishDropSet[it.id] and not seenId[it.id] and not it.locked then
@@ -6174,21 +6204,66 @@ end)()
 					if not equipped then
 						local info = itemsTbl and itemsTbl[it.id]
 						local canSell = true
+						local sellPrice = 0
+						local tradeable = true
 						if typeof(info) == "table" then
 							local blockedByBound = (info.bound == true) and (info.shopSale ~= true)
-							if NON_SELL_KINDS[info.kind] or blockedByBound or info.commandOnly or (tonumber(info.sell) or 0) <= 0 then
+							sellPrice = tonumber(info.sell) or 0
+							tradeable = (info.bound ~= true)
+							if NON_SELL_KINDS[info.kind] or blockedByBound or info.commandOnly or sellPrice <= 0 then
 								canSell = false
 							end
 						end
 						if canSell then
 							seenId[it.id] = true
-							table.insert(uids, it.uid)
+							local cnt = math.max(1, math.floor(tonumber(it.count) or 1))
+							table.insert(entries, {
+								uid = it.uid,
+								id = it.id,
+								count = cnt,
+								sell = sellPrice,
+								tradeable = tradeable,
+							})
 						end
 					end
 				end
 			end
 		end
-		return uids
+
+		local reserved = {}
+		local needKeep = math.max(0, math.floor(tonumber(keepCount) or 0))
+		if needKeep > 0 then
+			local tradeList = {}
+			for _, e in ipairs(entries) do
+				if e.tradeable then
+					table.insert(tradeList, e)
+				end
+			end
+			table.sort(tradeList, function(a, b)
+				if a.sell ~= b.sell then return a.sell < b.sell end
+				return a.count < b.count
+			end)
+			for _, e in ipairs(tradeList) do
+				if needKeep <= 0 then break end
+				local take = math.min(e.count, needKeep)
+				if take > 0 then
+					reserved[e.uid] = take
+					needKeep -= take
+				end
+			end
+		end
+
+		local plan = {}
+		for _, e in ipairs(entries) do
+			local res = reserved[e.uid] or 0
+			local toSell = e.count - res
+			if res == 0 then
+				table.insert(plan, { uid = e.uid, qty = "All" })
+			elseif toSell > 0 then
+				table.insert(plan, { uid = e.uid, qty = toSell })
+			end
+		end
+		return plan
 	end
 
 	local function findNearbyShopNpc(maxDist)
@@ -6241,20 +6316,32 @@ end)()
 	local function executeSellNearNpc(ignoreToggle)
 		if State.Destroyed or LocalPlayer:GetAttribute("InWorld") ~= true then return 0 end
 		if not ignoreToggle and not State.AutoSellFish then return 0 end
-		local uids = collectSellableFishUids()
-		if #uids == 0 then return 0 end
+		local keepCount = tonumber(State.KeepFishReserve) or 0
+		local plan = collectSellableFishPlan(keepCount)
+		if #plan == 0 then return 0 end
 		local npc, shopId, prompt = findNearbyShopNpc(15.0)
 		if not (npc and shopId) then return 0 end
 		lastSellAttemptAt = os.clock()
-		local initialCount = #uids
-		for _, uid in ipairs(uids) do
-			if State.Destroyed or (not ignoreToggle and not State.AutoSellFish) then break end
-			pcall(function() InvReq:FireServer("Sell", shopId, uid, "All") end)
-			task.wait(0.06)
+		local initialCount = #plan
+		local function runSellPlan(itemsToSell, targetShopId)
+			for _, item in ipairs(itemsToSell) do
+				if State.Destroyed or (not ignoreToggle and not State.AutoSellFish) then break end
+				if item.qty == "All" then
+					pcall(function() InvReq:FireServer("Sell", targetShopId, item.uid, "All") end)
+					task.wait(0.06)
+				elseif typeof(item.qty) == "number" and item.qty > 0 then
+					for _ = 1, item.qty do
+						if State.Destroyed or (not ignoreToggle and not State.AutoSellFish) then break end
+						pcall(function() InvReq:FireServer("Sell", targetShopId, item.uid) end)
+						task.wait(0.06)
+					end
+				end
+			end
 		end
+		runSellPlan(plan, shopId)
 		task.wait(0.45)
 
-		local remaining = collectSellableFishUids()
+		local remaining = collectSellableFishPlan(keepCount)
 		if #remaining > 0 and not State.Destroyed and (ignoreToggle or State.AutoSellFish) then
 			local npc2, shopId2, prompt2 = findNearbyShopNpc(15.5)
 			if npc2 == npc and shopId2 == shopId then
@@ -6278,12 +6365,8 @@ end)()
 						end
 					end
 				end
-				remaining = collectSellableFishUids()
-				for _, uid in ipairs(remaining) do
-					if State.Destroyed or (not ignoreToggle and not State.AutoSellFish) then break end
-					pcall(function() InvReq:FireServer("Sell", shopId, uid, "All") end)
-					task.wait(0.06)
-				end
+				remaining = collectSellableFishPlan(keepCount)
+				runSellPlan(remaining, shopId)
 			end
 		end
 		return initialCount
@@ -7338,7 +7421,13 @@ end)()
 		if cmd == "go_fish" then
 			if State._goFishNow then ok, msg = State._goFishNow() else msg = "No _goFishNow hook" end
 		elseif cmd == "sell_fish" then
+			local rUid = tonumber(args.receiverUserId) or 0
+			local kFish = tonumber(args.keepFish) or 15
+			State.KeepFishReserve = (rUid > 0 and rUid == LocalPlayer.UserId) and math.max(0, math.floor(kFish)) or 0
 			if State._sellFishRunNow then ok, msg = State._sellFishRunNow() else msg = "No _sellFishRunNow hook" end
+			if ok and State.KeepFishReserve > 0 then
+				msg = tostring(msg) .. string.format(" (keeping %d cheapest tradeable fish)", State.KeepFishReserve)
+			end
 		elseif cmd == "stop_run" then
 			if State._stopRunNow then ok, msg = State._stopRunNow() else msg = "No _stopRunNow hook" end
 		elseif cmd == "set_autofish" then
@@ -7388,6 +7477,12 @@ end)()
 			end
 		elseif cmd == "reclaim_drops" then
 			if State._reclaimDrops then ok, msg = State._reclaimDrops() else msg = "No _reclaimDrops hook" end
+		elseif cmd == "server_hop" then
+			if State._serverHopNow then
+				ok, msg = State._serverHopNow(args.mode)
+			else
+				msg = "No _serverHopNow hook"
+			end
 		elseif cmd == "reload_aio" then
 			writeJsonFileSafe(MY_ACK_FILE, {
 				token = cmdObj.token,
@@ -7698,12 +7793,18 @@ end))
 
 local function fireDisconnectAlert(reasonText)
 	local nowD = os.clock()
+	local rStr = tostring(reasonText or "Lost connection to game server")
+	-- Prevent 60s duplicate webhook spam while sitting on a fatal Error Code 267 / kick popup
+	if State._lastDisconnectReason == rStr and (nowD - _lastDisconnectAlertAt) < 1800 then
+		return
+	end
 	if (nowD - _lastDisconnectAlertAt) < 45 then return end
 	_lastDisconnectAlertAt = nowD
+	State._lastDisconnectReason = rStr
 	markSelfOfflineAlerted()
 	sendDiscordWebhook(
 		"ALERT: DISCONNECTED / LOST CONNECTION!",
-		string.format("Reason: **%s**\nAutoFish was: **%s**", tostring(reasonText or "Lost connection to game server"), tostring(State.AutoFish)),
+		string.format("Reason: **%s**\nAutoFish was: **%s**", rStr, tostring(State.AutoFish)),
 		15158332
 	)
 end
@@ -8148,6 +8249,13 @@ track(HopLowBtn.MouseButton1Click:Connect(function()
 	runServerHop("lowest", HopLowBtn, "Server Hop (Lowest Pop)")
 end))
 _runServerHopFn = runServerHop
+State._serverHopNow = function(mode)
+	if State.Destroyed then return false, "Destroyed" end
+	if hoppingServer then return false, "Already hopping" end
+	local m = (mode == "lowest") and "lowest" or "random"
+	runServerHop(m, m == "lowest" and HopLowBtn or HopRandBtn, m == "lowest" and "Server Hop (Lowest Pop)" or "Server Hop (Random)")
+	return true, "Server hopping (" .. m .. ")..."
+end
 track(HopRandBtn.MouseButton1Click:Connect(function()
 	runServerHop("random", HopRandBtn, "Server Hop (Random)")
 end))
@@ -8170,8 +8278,11 @@ local function logBanWatch(kind, msg)
 	end
 	if not State.Destroyed then
 		State.BanWatchCount = (State.BanWatchCount or 0) + 1
-		BanWatchLbl.TextColor3 = Color3.fromRGB(255, 95, 95)
-		BanWatchLbl.Text = string.format("BanWatch: %d FLAG(S) | %s: %s", State.BanWatchCount, tostring(kind), tostring(msg):sub(1, 70))
+		restoreCap()
+		pcall(function()
+			BanWatchLbl.TextColor3 = Color3.fromRGB(255, 95, 95)
+			BanWatchLbl.Text = string.format("BanWatch: %d FLAG(S) | %s: %s", State.BanWatchCount, tostring(kind), tostring(msg):sub(1, 70))
+		end)
 	end
 end
 
@@ -8224,31 +8335,53 @@ StatusLbl.TextXAlignment = Enum.TextXAlignment.Left
 StatusLbl.Text = "Status: Ready"
 StatusLbl.Parent = Menu
 
--- Staff Watch logic
+-- Staff Watch logic (includes full DevHide / PlayerOf / DevHideCharacter / Unlisted / GameMaster detection)
 local function refreshStaffUI()
-	local names = {}
-	for _, info in pairs(State.StaffDetected) do
-		table.insert(names, string.format("%s [%s]", info.name, info.rank:upper()))
-	end
-	if #names > 0 then
-		StaffLbl.TextColor3 = Color3.fromRGB(255, 85, 85)
-		StaffLbl.Text = "STAFF: " .. table.concat(names, ", ")
-		MenuStroke.Color = Color3.fromRGB(245, 55, 55)
-	else
-		StaffLbl.TextColor3 = Color3.fromRGB(95, 225, 145)
-		StaffLbl.Text = "Staff Watch: CLEAR"
-		MenuStroke.Color = Color3.fromRGB(70, 140, 225)
-	end
+	restoreCap()
+	pcall(function()
+		local names = {}
+		for _, info in pairs(State.StaffDetected) do
+			table.insert(names, string.format("%s [%s]", info.name, info.rank:upper()))
+		end
+		if #names > 0 then
+			StaffLbl.TextColor3 = Color3.fromRGB(255, 85, 85)
+			StaffLbl.Text = "STAFF: " .. table.concat(names, ", ")
+			MenuStroke.Color = Color3.fromRGB(245, 55, 55)
+		else
+			StaffLbl.TextColor3 = Color3.fromRGB(95, 225, 145)
+			StaffLbl.Text = "Staff Watch: CLEAR"
+			MenuStroke.Color = Color3.fromRGB(70, 140, 225)
+		end
+	end)
 end
 
 local function flagStaff(uid, name, rank)
 	if State.Destroyed then return end
-	local isNew = State.StaffDetected[uid] == nil
-	State.StaffDetected[uid] = { name = name, rank = rank or "staff" }
+	restoreCap()
+	local key = uid or tostring(name or "HiddenAdmin")
+	local isNew = State.StaffDetected[key] == nil
+	State.StaffDetected[key] = { name = tostring(name or "HiddenAdmin"), rank = tostring(rank or "staff") }
+	-- Trigger emergency server hop FIRST so UI/sound can never delay or block evacuation
+	if isNew and State.StaffAutoLeave then
+		State.StaffWantHop = true
+		local srvNow = Workspace:GetServerTimeNow()
+		local pvpU = LocalPlayer:GetAttribute("PlayerCombatUntil")
+		local mobU = LocalPlayer:GetAttribute("EnemyCombatUntil")
+		local inCbt = (typeof(pvpU) == "number" and srvNow < pvpU)
+			or (typeof(mobU) == "number" and srvNow < mobU)
+			or (LocalPlayer:GetAttribute("AntiCrystalSince") ~= nil)
+		if not inCbt then
+			State.LastStaffHopAt = os.clock()
+			task.spawn(function()
+				restoreCap()
+				runServerHop("random", HopRandBtn, "Server Hop (Random)")
+			end)
+		end
+	end
 	refreshStaffUI()
 	if isNew then
-		logBanWatch("STAFF", string.format("%s (%d) -> %s", name, uid, tostring(rank)))
-		warn(string.format("[LinkStartAIO] STAFF DETECTED: %s (%d) -> %s", name, uid, tostring(rank)))
+		logBanWatch("STAFF", string.format("%s (%s) -> %s", tostring(name), tostring(uid), tostring(rank)))
+		warn(string.format("[LinkStartAIO] STAFF DETECTED: %s (%s) -> %s", tostring(name), tostring(uid), tostring(rank)))
 		pcall(function()
 			local s = Instance.new("Sound")
 			s.SoundId = "rbxassetid://9114222045"
@@ -8257,79 +8390,209 @@ local function flagStaff(uid, name, rank)
 			s:Play()
 			task.delay(2, function() pcall(function() s:Destroy() end) end)
 		end)
-		if State.StaffAutoLeave then
-			State.StaffWantHop = true
-			local srvNow = Workspace:GetServerTimeNow()
-			local pvpU = LocalPlayer:GetAttribute("PlayerCombatUntil")
-			local mobU = LocalPlayer:GetAttribute("EnemyCombatUntil")
-			local inCbt = (typeof(pvpU) == "number" and srvNow < pvpU)
-				or (typeof(mobU) == "number" and srvNow < mobU)
-				or (LocalPlayer:GetAttribute("AntiCrystalSince") ~= nil)
-			if not inCbt then
-				State.LastStaffHopAt = os.clock()
-				runServerHop("random", HopRandBtn, "Server Hop (Random)")
-			end
-		end
 	end
 end
 
-local function checkPlayerStaff(plr)
-	if State.Destroyed or not plr or plr == LocalPlayer then return end
-	task.spawn(function()
-		if State.Destroyed then return end
-		local rank = nil
+local checkPlayerStaff
+do
+	local watchedStaffPlrs = setmetatable({}, { __mode = "k" })
+	local playerOfMod = nil
+	pcall(function()
+		local sh = ReplicatedStorage:FindFirstChild("Shared")
+		local po = sh and sh:FindFirstChild("PlayerOf")
+		if po and po:IsA("ModuleScript") then
+			playerOfMod = require(po)
+			restoreCap()
+		end
+	end)
+
+	local function getFastAttrStaffRank(plr)
+		if not plr or plr == LocalPlayer then return nil end
+		if plr:GetAttribute("DevHidden") == true then return "DEVHIDE" end
+		if plr:GetAttribute("GameMaster") == true or plr:GetAttribute("GMHidden") == true then return "GAMEMASTER" end
+		if plr:GetAttribute("Unlisted") == true then return "UNLISTED_STAFF" end
 		if Admins then
-			if typeof(Admins.rankOf) == "function" then
-				local ok, r = pcall(Admins.rankOf, plr)
-				if ok and typeof(r) == "string" then rank = r end
-			end
-			if not rank and typeof(Admins.staffId) == "function" then
-				local ok, st = pcall(Admins.staffId, plr.UserId)
-				if ok and st == true then rank = "staff" end
-			end
+			if typeof(Admins.allowedAttribute) == "string" and plr:GetAttribute(Admins.allowedAttribute) == true then return "ADMIN" end
+			if typeof(Admins.otherAdminAttribute) == "string" and plr:GetAttribute(Admins.otherAdminAttribute) == true then return "OTHERADMIN" end
+			if typeof(Admins.moderatorAttribute) == "string" and plr:GetAttribute(Admins.moderatorAttribute) == true then return "MODERATOR" end
 		end
-		if not rank and game.CreatorType == Enum.CreatorType.User and plr.UserId == game.CreatorId then
-			rank = "owner"
-		end
-		if rank and plr.Parent then
-			flagStaff(plr.UserId, plr.Name, rank)
-		end
-	end)
-end
+		return nil
+	end
 
-for _, p in ipairs(Players:GetPlayers()) do checkPlayerStaff(p) end
-track(ScanStaffBtn.MouseButton1Click:Connect(function()
-	local list = Players:GetPlayers()
-	StaffLbl.TextColor3 = Color3.fromRGB(255, 220, 110)
-	StaffLbl.Text = string.format("Scanning %d players...", #list)
-	for _, p in ipairs(list) do
-		checkPlayerStaff(p)
-	end
-	task.delay(0.8, function()
-		if State.Destroyed then return end
-		refreshStaffUI()
-		local count = 0
-		for _ in pairs(State.StaffDetected) do count += 1 end
-		if count == 0 then
-			StaffLbl.Text = string.format("Staff Watch: CLEAR (%d scanned)", #list)
+	checkPlayerStaff = function(plr)
+		if State.Destroyed or not plr or plr == LocalPlayer then return end
+		if not watchedStaffPlrs[plr] then
+			watchedStaffPlrs[plr] = true
+			track(plr.AttributeChanged:Connect(function()
+				if State.Destroyed then return end
+				local fastR = getFastAttrStaffRank(plr)
+				if fastR then
+					flagStaff(plr.UserId, plr.Name, fastR)
+				end
+			end))
 		end
-	end)
-end))
-track(Players.PlayerAdded:Connect(checkPlayerStaff))
-track(Players.PlayerRemoving:Connect(function(plr)
-	if State.StaffDetected[plr.UserId] then
-		State.StaffDetected[plr.UserId] = nil
-		refreshStaffUI()
+		local fastRank = getFastAttrStaffRank(plr)
+		if fastRank then
+			flagStaff(plr.UserId, plr.Name, fastRank)
+			return
+		end
+		task.spawn(function()
+			restoreCap()
+			if State.Destroyed then return end
+			local rank = getFastAttrStaffRank(plr)
+			if not rank and Admins then
+				if typeof(Admins.rankOf) == "function" then
+					local ok, r = pcall(Admins.rankOf, plr)
+					if ok and typeof(r) == "string" then rank = r end
+				end
+				if not rank and typeof(Admins.staffId) == "function" then
+					local ok, st = pcall(Admins.staffId, plr.UserId)
+					if ok and st == true then rank = "staff" end
+				end
+			end
+			if not rank and game.CreatorType == Enum.CreatorType.User and plr.UserId == game.CreatorId then
+				rank = "owner"
+			end
+			-- Never gate on plr.Parent: DevHideClient sets plr.Parent = nil to hide moderators from Players:GetPlayers()!
+			if rank then
+				flagStaff(plr.UserId, plr.Name, rank)
+			end
+		end)
 	end
-end))
-if DevHideEvent and DevHideEvent:IsA("RemoteEvent") then
-	track(DevHideEvent.OnClientEvent:Connect(function(target, hidden)
-		if not State.Destroyed and hidden ~= false then
-			local uid = (typeof(target) == "Instance" and target:IsA("Player")) and target.UserId or -1
-			local name = (typeof(target) == "Instance") and target.Name or "HiddenAdmin"
-			flagStaff(uid, name, "DEVHIDE")
+
+	local function resolveHiddenName(uid)
+		if typeof(uid) == "number" then
+			if playerOfMod and typeof(playerOfMod.byUserId) == "function" then
+				local okP, p = pcall(playerOfMod.byUserId, uid)
+				if okP and typeof(p) == "Instance" then
+					return p.Name, p
+				end
+			end
+			local p2 = Players:GetPlayerByUserId(uid)
+			if p2 then return p2.Name, p2 end
+		end
+		return "HiddenStaff_" .. tostring(uid), nil
+	end
+
+	local function inspectDevHideChar(inst)
+		if State.Destroyed or typeof(inst) ~= "Instance" then return end
+		local ownerUid = inst:GetAttribute("DevHideOwner")
+		if typeof(ownerUid) == "number" and ownerUid ~= LocalPlayer.UserId then
+			local nm, pObj = resolveHiddenName(ownerUid)
+			flagStaff(ownerUid, nm, "DEVHIDE_CHAR")
+			if pObj then checkPlayerStaff(pObj) end
+		elseif inst ~= LocalPlayer.Character then
+			flagStaff(inst.Name, inst.Name, "DEVHIDE_CHAR")
+		end
+	end
+
+	local function scanHiddenStaffSources()
+		if State.Destroyed then return end
+		-- 1. Scan CollectionService "DevHideCharacter" tagged models
+		local okTag, tagged = pcall(function() return CollectionService:GetTagged("DevHideCharacter") end)
+		if okTag and typeof(tagged) == "table" then
+			for _, m in ipairs(tagged) do
+				inspectDevHideChar(m)
+			end
+		end
+		-- 2. Scan PlayerOf internal held table (catches DevHidden moderators with plr.Parent == nil even without a character)
+		if playerOfMod and typeof(playerOfMod.held) == "function" then
+			local getUpvals = (typeof(debug) == "table" and typeof(debug.getupvalues) == "function" and debug.getupvalues)
+				or (typeof(getupvalues) == "function" and getupvalues)
+				or nil
+			if getUpvals then
+				local okU, ups = pcall(getUpvals, playerOfMod.held)
+				if okU and typeof(ups) == "table" then
+					for _, uv in pairs(ups) do
+						if typeof(uv) == "table" then
+							for uidKey, heldPlr in pairs(uv) do
+								if typeof(heldPlr) == "Instance" and heldPlr:IsA("Player") and heldPlr ~= LocalPlayer then
+									flagStaff(heldPlr.UserId, heldPlr.Name, "DEVHIDE_HELD")
+									checkPlayerStaff(heldPlr)
+								elseif typeof(uidKey) == "number" and uidKey ~= LocalPlayer.UserId then
+									local nm = resolveHiddenName(uidKey)
+									flagStaff(uidKey, nm, "DEVHIDE_HELD")
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+
+	for _, p in ipairs(Players:GetPlayers()) do checkPlayerStaff(p) end
+	scanHiddenStaffSources()
+	track(CollectionService:GetInstanceAddedSignal("DevHideCharacter"):Connect(inspectDevHideChar))
+
+	track(ScanStaffBtn.MouseButton1Click:Connect(function()
+		local list = Players:GetPlayers()
+		StaffLbl.TextColor3 = Color3.fromRGB(255, 220, 110)
+		StaffLbl.Text = string.format("Scanning %d players + DevHide...", #list)
+		for _, p in ipairs(list) do
+			checkPlayerStaff(p)
+		end
+		scanHiddenStaffSources()
+		task.delay(0.8, function()
+			if State.Destroyed then return end
+			refreshStaffUI()
+			local count = 0
+			for _ in pairs(State.StaffDetected) do count += 1 end
+			if count == 0 then
+				StaffLbl.Text = string.format("Staff Watch: CLEAR (%d + DevHide)", #list)
+			end
+		end)
+	end))
+
+	track(Players.PlayerAdded:Connect(checkPlayerStaff))
+	track(Players.PlayerRemoving:Connect(function(plr)
+		-- Do NOT clear StaffDetected on PlayerRemoving if DevHideClient just set plr.Parent = nil!
+		if plr:GetAttribute("DevHidden") == true then
+			flagStaff(plr.UserId, plr.Name, "DEVHIDE")
+			return
+		end
+		if playerOfMod and typeof(playerOfMod.isHeld) == "function" then
+			local okH, held = pcall(playerOfMod.isHeld, plr)
+			if okH and held == true then
+				flagStaff(plr.UserId, plr.Name, "DEVHIDE")
+				return
+			end
+		end
+		if State.StaffDetected[plr.UserId] then
+			State.StaffDetected[plr.UserId] = nil
+			refreshStaffUI()
 		end
 	end))
+
+	if DevHideEvent and DevHideEvent:IsA("RemoteEvent") then
+		track(DevHideEvent.OnClientEvent:Connect(function(a1, a2)
+			if State.Destroyed then return end
+			-- Actual game signature: DevHideEvent("Hide" | "Show" | "Left", userId)
+			if typeof(a1) == "string" and typeof(a2) == "number" then
+				if a2 == LocalPlayer.UserId then return end
+				if a1 == "Left" then
+					if State.StaffDetected[a2] then
+						State.StaffDetected[a2] = nil
+						refreshStaffUI()
+					end
+				else
+					local nm, pObj = resolveHiddenName(a2)
+					flagStaff(a2, nm, "DEVHIDE_" .. a1:upper())
+					if pObj then checkPlayerStaff(pObj) end
+				end
+			elseif typeof(a1) == "Instance" and a1:IsA("Player") and a2 ~= false then
+				flagStaff(a1.UserId, a1.Name, "DEVHIDE")
+			end
+		end))
+	end
+
+	task.spawn(function()
+		while not State.Destroyed do
+			task.wait(2.0)
+			if State.Destroyed then break end
+			pcall(scanHiddenStaffSources)
+		end
+	end)
 end
 
 -- Native BillboardGui ESP pool (engine-projected at full FPS, zero camera lag, zero stuck Drawing text)
@@ -8642,8 +8905,8 @@ track(RunService.RenderStepped:Connect(function()
 				State.LastStaffHopAt = now
 				runServerHop("random", HopRandBtn, "Server Hop (Random)")
 			end
-		elseif State.AutoHop4H and State.AutoFish and State.FishPhase ~= "hooked" and State.FishPhase ~= "landing" and (now - (State.ServerJoinedAt or now)) >= 14400 and not inCbtH and not inBossH then
-			if (now - (State.LastTimedHopAt or 0)) >= 60 then
+		elseif State.AutoHop4H and State.AutoFish and State.FishPhase ~= "hooked" and State.FishPhase ~= "landing" and (now - (State.ServerJoinedAt or now)) >= (State.FishHopBudgetSec or 2400) and not inCbtH and not inBossH then
+			if (now - (State.LastTimedHopAt or 0)) >= 20 then
 				State.LastTimedHopAt = now
 				runServerHop("random", HopRandBtn, "Server Hop (Random)")
 			end
@@ -8667,6 +8930,24 @@ track(RunService.RenderStepped:Connect(function()
 						local flatDist = Vector2.new(pPos.X - myPos.X, pPos.Z - myPos.Z).Magnitude
 						if flatDist < closestDist then
 							closestDist = flatDist
+						end
+					end
+				end
+			end
+		end
+		-- Also check DevHideCharacter tagged models (moderators removed from Players:GetPlayers() via plr.Parent = nil)
+		local okDh, dhChars = pcall(function() return CollectionService:GetTagged("DevHideCharacter") end)
+		if okDh and typeof(dhChars) == "table" then
+			for _, dhModel in ipairs(dhChars) do
+				if dhModel ~= LocalPlayer.Character and typeof(dhModel) == "Instance" then
+					local dhHRP = dhModel:FindFirstChild("HumanoidRootPart") or dhModel.PrimaryPart
+					if dhHRP and dhHRP:IsA("BasePart") then
+						local pPos = dhHRP.Position
+						if math.abs(pPos.Y - myPos.Y) < 85 then
+							local flatDist = Vector2.new(pPos.X - myPos.X, pPos.Z - myPos.Z).Magnitude
+							if flatDist < closestDist then
+								closestDist = flatDist
+							end
 						end
 					end
 				end
@@ -9058,10 +9339,11 @@ track(RunService.RenderStepped:Connect(function()
 					end
 				end
 				local pingLead = getNetPing()
+				local skipPlrZone = State.IgnorePlayerParry and (z.isRealPlayer == true or (typeof(z.attacker) == "Instance" and z.attacker:IsA("Model") and Players:GetPlayerFromCharacter(z.attacker) ~= nil))
 				local blockWin = math.min((z.isCharge and 0.24 or CONFIG.BlockWindow) + pingLead + z.timingJitter + (z.earlyBlock or 0), z.isCharge and 0.40 or 0.34)
 				local dodgeWin = ((z.isCharge or z.isAoE or isUnblock) and math.max(CONFIG.PerfectDodgeWindow, 0.21) or CONFIG.PerfectDodgeWindow) + pingLead + z.timingJitter
 
-				if not z.isCharge and combatReady and (State.AutoDodgeUnblockable or State.AutoDodgeFallback or State.AutoBlock or State.AutoSkillParry) and myHRP and not z.blocked and not z.dodgedFirst and not z.clashed and rem <= dodgeWin and rem >= -0.04 then
+				if not skipPlrZone and not z.isCharge and combatReady and (State.AutoDodgeUnblockable or State.AutoDodgeFallback or State.AutoBlock or State.AutoSkillParry) and myHRP and not z.blocked and not z.dodgedFirst and not z.clashed and rem <= dodgeWin and rem >= -0.04 then
 					if not (z.multiHitInterval and not isUnblock) and ((isUnblock and (State.AutoDodgeUnblockable or State.AutoBlock or State.AutoSkillParry or State.AutoDodgeFallback)) or (State.AutoDodgeFallback and ((not State.AutoBlock) or onParryCd))) then
 						local hasActiveAoEForAttacker = false
 						if not z.isAoE and z.attacker then
@@ -9090,10 +9372,10 @@ track(RunService.RenderStepped:Connect(function()
 					end
 				end
 
-				local wantsParry = combatReady and (State.AutoBlock or (State.AutoSkillParry and (isSkillZoneLabel(z.label) or (z.impactAt - z.startAt) >= 0.85))) and not isUnblock
+				local wantsParry = (not skipPlrZone) and combatReady and (State.AutoBlock or (State.AutoSkillParry and (isSkillZoneLabel(z.label) or (z.impactAt - z.startAt) >= 0.85))) and not isUnblock
 				local ownLockStart = (State.OwnSwingStartAt or 0) + (State.OwnSwingWindup or 0)
 				local ownLockEnd = State.OwnSwingMotionEndAt or 0
-				if (wantsParry or (isUnblock and State.AutoDodgeUnblockable)) and myHRP and not z.blocked and not z.windupFeinted and ownLockEnd > now and now < (ownLockStart - 0.02) and now >= (ownLockStart - 0.16) then
+				if (wantsParry or ((not skipPlrZone) and isUnblock and State.AutoDodgeUnblockable)) and myHRP and not z.blocked and not z.windupFeinted and ownLockEnd > now and now < (ownLockStart - 0.02) and now >= (ownLockStart - 0.16) then
 					if z.impactAt >= (ownLockStart - 0.04) and z.impactAt <= (ownLockEnd + 0.06) then
 						if isInThreatZone(cf, myHRP, z, zoneCenterCF) then
 							z.windupFeinted = true
@@ -9149,7 +9431,7 @@ track(RunService.RenderStepped:Connect(function()
 					end
 				end
 
-				if z.skillHitTimes and myHRP and (State.AutoBlock or State.AutoSkillParry or State.AutoDodgeFallback) then
+				if not skipPlrZone and z.skillHitTimes and myHRP and (State.AutoBlock or State.AutoSkillParry or State.AutoDodgeFallback) then
 					local idx = z.skillHitIdx or 1
 					local nextHitAt = z.skillHitTimes[idx]
 					if nextHitAt then
@@ -9170,7 +9452,7 @@ track(RunService.RenderStepped:Connect(function()
 					end
 				end
 
-				if z.returnAt and not z.parriedReturn and myHRP and (State.AutoBlock or State.AutoDodgeFallback) then
+				if not skipPlrZone and z.returnAt and not z.parriedReturn and myHRP and (State.AutoBlock or State.AutoDodgeFallback) then
 					local remRet = z.returnAt - now
 					if remRet <= (blockWin + 0.04) and remRet >= -0.06 then
 						if isInThreatZone(cf, myHRP, z, zoneCenterCF) then
@@ -9181,7 +9463,7 @@ track(RunService.RenderStepped:Connect(function()
 					end
 				end
 
-				if z.guardSecondAt and not z.blocked and myHRP then
+				if not skipPlrZone and z.guardSecondAt and not z.blocked and myHRP then
 					local rem2 = z.guardSecondAt - now
 					if rem2 <= (blockWin + 0.03) and rem2 >= -0.06 then
 						if isInThreatZone(cf, myHRP, z, zoneCenterCF) then
