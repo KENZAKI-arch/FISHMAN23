@@ -4418,11 +4418,19 @@ local function collectLocalAccountData()
 
 	local srvLabel, othersStr = getServerDisplayInfo()
 	local nearbyStr = collectNearbyPlayersSummary(140)
+	local staffCnt = 0
+	for _ in pairs(State.StaffDetected) do staffCnt += 1 end
+	local inWorldNow = (LocalPlayer:GetAttribute("InWorld") == true)
+	local runStat = (typeof(State._getRunStatus) == "function" and select(2, pcall(State._getRunStatus))) or ""
+	if not inWorldNow and runStat == "" then
+		runStat = "IN LOBBY"
+	end
 	local snap = {
 		userId = LocalPlayer.UserId,
 		name = LocalPlayer.Name,
 		updatedUnix = os.time(),
 		placeId = game.PlaceId,
+		inWorld = inWorldNow,
 		level = lvlVal,
 		floor = floorNum,
 		col = colVal,
@@ -4437,6 +4445,10 @@ local function collectLocalAccountData()
 		heldItem = heldStr,
 		sessionCatches = State.SessionFishCaught or 0,
 		uptimeStr = upStr,
+		serverAgeSec = math.max(0, math.floor(os.clock() - (State.ServerJoinedAt or os.clock()))),
+		hopBudgetSec = math.floor(State.FishHopBudgetSec or 2400),
+		autoHopOn = State.AutoHop4H == true,
+		staffCount = staffCnt,
 		bagStr = weightStr,
 		hpStr = hpStr,
 		renderOff = State.DisableRendering == true,
@@ -4449,7 +4461,7 @@ local function collectLocalAccountData()
 		nearbyStr = nearbyStr,
 		jobId = tostring(game.JobId),
 		autoBuyDrops = State.AutoBuyColDrops == true,
-		runStatus = (typeof(State._getRunStatus) == "function" and select(2, pcall(State._getRunStatus))) or "",
+		runStatus = runStat,
 		droppableItems = (typeof(State._getDroppableSummary) == "function" and select(2, pcall(State._getDroppableSummary))) or {},
 	}
 	return {
@@ -4460,9 +4472,6 @@ local function collectLocalAccountData()
 end
 
 local function writeMyAccountSnapshot(precomputed)
-	if LocalPlayer:GetAttribute("InWorld") ~= true then
-		return nil
-	end
 	local data = precomputed or collectLocalAccountData()
 	writeJsonFileSafe(ACCT_SNAP_FILE, data.snap)
 	return data
@@ -7420,6 +7429,75 @@ end)()
 
 		if cmd == "go_fish" then
 			if State._goFishNow then ok, msg = State._goFishNow() else msg = "No _goFishNow hook" end
+		elseif cmd == "start_autofarm" then
+			ok, msg = true, "Starting autofarm (Lobby Play -> GO FISH)..."
+			task.spawn(function()
+				restoreCap()
+				local tries = 0
+				while not State.Destroyed and tries < 14 do
+					local pg = LocalPlayer:FindFirstChild("PlayerGui")
+					local titleMenu = pg and pg:FindFirstChild("TitleMenu")
+					local titleVisible = (titleMenu ~= nil and titleMenu:IsA("ScreenGui") and titleMenu.Enabled == true)
+					if LocalPlayer:GetAttribute("InWorld") == true and LocalPlayer.Character ~= nil and not titleVisible then
+						break
+					end
+					tries += 1
+					local clicked = false
+					pcall(function()
+						local playBtn = titleMenu
+							and titleMenu:FindFirstChild("Corner")
+							and titleMenu.Corner:FindFirstChild("PlayPanel")
+							and titleMenu.Corner.PlayPanel:FindFirstChild("Play")
+						if not playBtn and pg then
+							for _, gui in ipairs(pg:GetChildren()) do
+								if gui:IsA("ScreenGui") and gui.Enabled and (gui.Name:lower():find("title") or gui.Name:lower():find("menu")) then
+									for _, d in ipairs(gui:GetDescendants()) do
+										if (d:IsA("TextButton") or d:IsA("ImageButton")) and d.Visible then
+											local nameLow = d.Name:lower()
+											local txt = d:IsA("TextButton") and d.Text or ""
+											if txt == "" then
+												local lbl = d:FindFirstChildWhichIsA("TextLabel", true)
+												if lbl then txt = lbl.Text end
+											end
+											local low = txt:lower():gsub("^%s+", ""):gsub("%s+$", "")
+											if nameLow == "play" or low == "play" or low == "link start" or low == "continue" then
+												playBtn = d
+												break
+											end
+										end
+									end
+								end
+								if playBtn then break end
+							end
+						end
+						if playBtn and playBtn.Visible then
+							if typeof(firesignal) == "function" then
+								pcall(firesignal, playBtn.Activated)
+								clicked = true
+							elseif typeof(getconnections) == "function" then
+								local okC, conns = pcall(getconnections, playBtn.Activated)
+								if okC and typeof(conns) == "table" and #conns > 0 then
+									for _, c in ipairs(conns) do pcall(function() c:Fire() end) end
+									clicked = true
+								end
+							end
+						end
+					end)
+					if not clicked then
+						local titleReq = Remotes and Remotes:FindFirstChild("TitleRequest")
+						if titleReq and titleReq:IsA("RemoteEvent") then
+							pcall(function() titleReq:FireServer("Play") end)
+						end
+					end
+					task.wait(2.2)
+				end
+				if State.Destroyed then return end
+				if LocalPlayer:GetAttribute("InWorld") == true then
+					task.wait(1.5)
+					State.AutoHop4H = true
+					if State._goFishNow then pcall(State._goFishNow) end
+				end
+			end)
 		elseif cmd == "sell_fish" then
 			local rUid = tonumber(args.receiverUserId) or 0
 			local kFish = tonumber(args.keepFish) or 15
