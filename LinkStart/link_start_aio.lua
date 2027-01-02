@@ -4449,6 +4449,8 @@ local function collectLocalAccountData()
 		hopBudgetSec = math.floor(State.FishHopBudgetSec or 2400),
 		autoHopOn = State.AutoHop4H == true,
 		staffCount = staffCnt,
+		kickReason = State.LastKickReason or "",
+		kickAt = State.LastKickAt or 0,
 		bagStr = weightStr,
 		hpStr = hpStr,
 		renderOff = State.DisableRendering == true,
@@ -7879,6 +7881,16 @@ local function fireDisconnectAlert(reasonText)
 	if (nowD - _lastDisconnectAlertAt) < 45 then return end
 	_lastDisconnectAlertAt = nowD
 	State._lastDisconnectReason = rStr
+	State.LastKickReason = rStr
+	State.LastKickAt = os.time()
+	pcall(function()
+		local snap = readJsonFileSafe(ACCT_SNAP_FILE)
+		if typeof(snap) == "table" then
+			snap.kickReason = rStr
+			snap.kickAt = State.LastKickAt
+			writeJsonFileSafe(ACCT_SNAP_FILE, snap)
+		end
+	end)
 	markSelfOfflineAlerted()
 	sendDiscordWebhook(
 		"ALERT: DISCONNECTED / LOST CONNECTION!",
